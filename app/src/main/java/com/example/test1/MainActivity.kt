@@ -52,6 +52,7 @@ enum class AppDestination(
 ) {
     AUDIO(label = "Audio", title = "Audio", iconRes = R.drawable.ic_mic),
     VIDEO(label = "Video", title = "Video", iconRes = R.drawable.ic_videocam),
+    FACE(label = "Face", title = "Face Changer", iconRes = R.drawable.ic_face),
     SETTINGS(label = "Settings", title = "Settings", iconRes = R.drawable.ic_settings),
 }
 
@@ -107,6 +108,16 @@ fun AppRoot() {
         }
     }
     val videoRecorder = remember { VideoRecorder() }
+    val faceController = remember(isInPreview) {
+        if (isInPreview) {
+            null
+        } else {
+            FaceChangerController(
+                context = context,
+                onVideoSaved = { videoRecorder.refreshVideos(context) },
+            )
+        }
+    }
 
     var hasMicPermission by remember {
         mutableStateOf(
@@ -263,15 +274,19 @@ fun AppRoot() {
         if (selectedDestination != AppDestination.VIDEO || selectedVideoTab != VideoTab.PLAYBACK) {
             isVideoFullscreen = false
         }
+        if (selectedDestination != AppDestination.FACE) {
+            faceController?.stopActiveModes()
+        }
     }
 
-    DisposableEffect(lifecycleOwner, tonePlayer, micRecorder, videoRecorder, context, isInPreview) {
+    DisposableEffect(lifecycleOwner, tonePlayer, micRecorder, videoRecorder, faceController, context, isInPreview) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE) {
                 isTonePlaying = false
                 tonePlayer.stop()
                 micRecorder.stopAll()
                 videoRecorder.stopRecording()
+                faceController?.stopActiveModes()
             } else if (event == Lifecycle.Event.ON_RESUME && !isInPreview) {
                 hasMicPermission = ContextCompat.checkSelfPermission(
                     context,
@@ -293,6 +308,7 @@ fun AppRoot() {
             tonePlayer.stop()
             micRecorder.stopAll()
             videoRecorder.stopRecording()
+            faceController?.release()
         }
     }
 
@@ -426,6 +442,18 @@ fun AppRoot() {
                 onSelectVideo = { video -> videoRecorder.selectVideo(video) },
                 isFullscreen = showFullscreenVideo,
                 onFullscreenChange = { isVideoFullscreen = it },
+                modifier = contentModifier,
+            )
+
+            AppDestination.FACE -> FaceScreen(
+                controller = faceController,
+                hasCameraPermission = hasCameraPermission,
+                permissionDenied = videoPermissionDenied,
+                onRequestCameraPermission = {
+                    videoPermissionsLauncher.launch(
+                        arrayOf(Manifest.permission.CAMERA),
+                    )
+                },
                 modifier = contentModifier,
             )
 
