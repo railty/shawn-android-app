@@ -1,0 +1,455 @@
+package com.example.test1
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.media.MediaMetadataRetriever
+import android.util.Log
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.video.FallbackStrategy
+import androidx.camera.video.FileOutputOptions
+import androidx.camera.video.Quality
+import androidx.camera.video.QualitySelector
+import androidx.camera.video.Recorder
+import androidx.camera.video.Recording
+import androidx.camera.video.VideoCapture
+import androidx.camera.video.VideoRecordEvent
+import androidx.camera.view.PreviewView
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.LifecycleOwner
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
+
+data class SavedVideo(
+    val file: File,
+    val durationMs: Long,
+    val sizeBytes: Long,
+    val width: Int = 0,
+    val height: Int = 0,
+) {
+    val name: String get() = file.name
+    val path: String get() = file.absolutePath
+    val durationSec: Float get() = durationMs / 1000f
+}
+
+internal fun formatVideoDisplayName(fileName: String): String {
+    val match = Regex("^video_(\\d{8}_\\d{6}_\\d{3})(?:_\\d+)?\\.mp4$", RegexOption.IGNORE_CASE)
+        .matchEntire(fileName)
+        ?: return fileName
+    return try {
+        val parser = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US)
+        val parsed = parser.parse(match.groupValues[1]) ?: return fileName
+        SimpleDateFormat("MMM d, HH:mm:ss", Locale.US).format(parsed)
+    } catch (_: Exception) {
+        fileName
+    }
+}
+
+internal fun formatDurationClock(durationMs: Long): String {
+    val totalSeconds = (durationMs / 1000L).coerceAtLeast(0L)
+    val hours = totalSeconds / 3600L
+    val minutes = (totalSeconds % 3600L) / 60L
+    val seconds = totalSeconds % 60L
+    return if (hours > 0L) {
+        String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+    } else {
+        String.format(Locale.US, "%02d:%02d", minutes, seconds)
+    }
+}
+
+internal fun formatResolution(width: Int, height: Int): String =
+    if (width > 0 && height > 0) "${width}x${height}" else ""
+
+class VideoRecorder {
+    private val bindGeneration = AtomicInteger(0)
+    private var videoCapture: VideoCapture<Recorder>? = null
+    private var activeRecording: Recording? = null
+    private var activeTempFile: File? = null
+    private var activeFinalFile: File? = null
+
+    private val _isCameraReady = MutableStateFlow(false)
+    val isCameraReady: StateFlow<Boolean> = _isCameraReady.asStateFlow()
+
+    private val _isStarting = MutableStateFlow(false)
+    val isStarting: StateFlow<Boolean> = _isStarting.asStateFlow()
+
+    private val _isRecording = MutableStateFlow(false)
+    val isRecording: StateFlow<Boolean> = _isRecording.asStateFlow()
+
+    private val _recordingDurationMs = MutableStateFlow(0L)
+    val recordingDurationMs: StateFlow<Long> = _recordingDurationMs.asStateFlow()
+
+    private val _useFrontCamera = MutableStateFlow(false)
+    val useFrontCamera: StateFlow<Boolean> = _useFrontCamera.asStateFlow()
+
+    private val _canSwitchCamera = MutableStateFlow(false)
+    val canSwitchCamera: StateFlow<Boolean> = _canSwitchCamera.asStateFlow()
+
+    private val _includeAudio = MutableStateFlow(true)
+    val includeAudio: StateFlow<Boolean> = _includeAudio.asStateFlow()
+
+    private val _errorMessage = MutableStateFlow<String?>(null)
+    val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
+
+    private val _lastSavedFilePath = MutableStateFlow<String?>(null)
+    val lastSavedFilePath: StateFlow<String?> = _lastSavedFilePath.asStateFlow()
+
+    private val _videos = MutableStateFlow<List<SavedVideo>>(emptyList())
+    val videos: StateFlow<List<SavedVideo>> = _videos.asStateFlow()
+
+    private val _selectedVideoPath = MutableStateFlow<String?>(null)
+    val selectedVideoPath: StateFlow<String?> = _selectedVideoPath.asStateFlow()
+
+    fun bindCamera(
+        context: Context,
+        lifecycleOwner: LifecycleOwner,
+        previewView: PreviewView,
+        useFront: Boolean,
+    ) {
+        val appContext = context.applicationContext
+        val generation = bindGeneration.incrementAndGet()
+        _isCameraReady.value = false
+
+        if (ContextCompat.checkSelfPermission(appContext, Manifest.permission.CAMERA) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+
+        val cameraProviderFuture = ProcessCameraProvider.getInstance(appContext)
+        cameraProviderFuture.addListener(
+            {
+                if (bindGeneration.get() != generation) return@addListener
+                try {
+                    val cameraProvider = cameraProviderFuture.get()
+                    val hasBack = cameraProvider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)
+                    val hasFront = cameraProvider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA)
+                    _canSwitchCamera.value = hasBack && hasFront
+
+                    val cameraSelector = when {
+                        useFront && hasFront -> CameraSelector.DEFAULT_FRONT_CAMERA
+                        !useFront && hasBack -> CameraSelector.DEFAULT_BACK_CAMERA
+                        hasBack -> {
+                            _useFrontCamera.value = false
+                            CameraSelector.DEFAULT_BACK_CAMERA
+                        }
+                        hasFront -> {
+                            _useFrontCamera.value = true
+                            CameraSelector.DEFAULT_FRONT_CAMERA
+                        }
+                        else -> {
+                            _errorMessage.value = "No camera available on this device."
+                            return@addListener
+                        }
+                    }
+
+                    val preview = Preview.Builder().build().also {
+                        it.surfaceProvider = previewView.surfaceProvider
+                    }
+
+                    val qualitySelector = QualitySelector.from(
+                        Quality.HD,
+                        FallbackStrategy.higherQualityOrLowerThan(Quality.SD),
+                    )
+                    val recorder = Recorder.Builder()
+                        .setQualitySelector(qualitySelector)
+                        .build()
+                    val newVideoCapture = VideoCapture.withOutput(recorder)
+
+                    cameraProvider.unbindAll()
+                    cameraProvider.bindToLifecycle(
+                        lifecycleOwner,
+                        cameraSelector,
+                        preview,
+                        newVideoCapture,
+                    )
+
+                    videoCapture = newVideoCapture
+                    _isCameraReady.value = true
+                    _errorMessage.value = null
+                } catch (e: Exception) {
+                    Log.e(TAG, "Failed to bind camera use cases", e)
+                    videoCapture = null
+                    _isCameraReady.value = false
+                    _errorMessage.value = "Unable to start camera preview: ${e.message ?: "unknown error"}"
+                }
+            },
+            ContextCompat.getMainExecutor(appContext),
+        )
+    }
+
+    fun unbindCamera(context: Context) {
+        bindGeneration.incrementAndGet()
+        stopRecording()
+        videoCapture = null
+        _isCameraReady.value = false
+
+        val appContext = context.applicationContext
+        val cameraProviderFuture = ProcessCameraProvider.getInstance(appContext)
+        cameraProviderFuture.addListener(
+            {
+                try {
+                    cameraProviderFuture.get().unbindAll()
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to unbind camera", e)
+                }
+            },
+            ContextCompat.getMainExecutor(appContext),
+        )
+    }
+
+    fun toggleCamera() {
+        if (_isRecording.value || _isStarting.value || !_canSwitchCamera.value) return
+        _useFrontCamera.value = !_useFrontCamera.value
+    }
+
+    fun toggleIncludeAudio() {
+        if (_isRecording.value || _isStarting.value) return
+        _includeAudio.value = !_includeAudio.value
+    }
+
+    fun clearError() {
+        _errorMessage.value = null
+    }
+
+    fun startRecording(context: Context, hasMicPermission: Boolean) {
+        val appContext = context.applicationContext
+        if (activeRecording != null || _isStarting.value) return
+
+        if (ContextCompat.checkSelfPermission(appContext, Manifest.permission.CAMERA) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            _errorMessage.value = "Camera permission is required to record video."
+            return
+        }
+
+        val capture = videoCapture
+        if (capture == null) {
+            _errorMessage.value = "Camera is still initializing. Please wait a moment."
+            return
+        }
+
+        val videosDir = File(appContext.filesDir, VIDEOS_DIR_NAME)
+        if (!videosDir.exists() && !videosDir.mkdirs()) {
+            _errorMessage.value = "Unable to create videos directory."
+            return
+        }
+
+        val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
+        var finalFile = File(videosDir, "video_$timestamp.mp4")
+        var suffix = 1
+        while (finalFile.exists()) {
+            finalFile = File(videosDir, "video_${timestamp}_$suffix.mp4")
+            suffix++
+        }
+        // Leading dot keeps in-progress recordings invisible to Drive sync and library scan.
+        val tempFile = File(videosDir, ".${finalFile.name}")
+        if (tempFile.exists()) tempFile.delete()
+
+        val outputOptions = FileOutputOptions.Builder(tempFile).build()
+        _errorMessage.value = null
+        _isStarting.value = true
+        _recordingDurationMs.value = 0L
+        activeTempFile = tempFile
+        activeFinalFile = finalFile
+
+        try {
+            // PendingRecording is immutable — reassign when enabling audio.
+            var pendingRecording = capture.output.prepareRecording(appContext, outputOptions)
+            val canRecordAudio = _includeAudio.value &&
+                hasMicPermission &&
+                ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+            if (canRecordAudio) {
+                pendingRecording = pendingRecording.withAudioEnabled()
+            }
+
+            activeRecording = pendingRecording.start(ContextCompat.getMainExecutor(appContext)) { event ->
+                when (event) {
+                    is VideoRecordEvent.Start -> {
+                        _isStarting.value = false
+                        _isRecording.value = true
+                        _recordingDurationMs.value = 0L
+                    }
+
+                    is VideoRecordEvent.Status -> {
+                        _recordingDurationMs.value =
+                            event.recordingStats.recordedDurationNanos / 1_000_000L
+                    }
+
+                    is VideoRecordEvent.Finalize -> {
+                        handleFinalize(appContext, event, tempFile, finalFile)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to start video recording", e)
+            tempFile.delete()
+            activeRecording = null
+            activeTempFile = null
+            activeFinalFile = null
+            _isStarting.value = false
+            _isRecording.value = false
+            _errorMessage.value = "Unable to start recording: ${e.message ?: "unknown error"}"
+        }
+    }
+
+    fun stopRecording() {
+        val recording = activeRecording ?: return
+        try {
+            recording.stop()
+        } catch (e: Exception) {
+            Log.w(TAG, "Error stopping active video recording", e)
+        }
+    }
+
+    private fun handleFinalize(
+        appContext: Context,
+        event: VideoRecordEvent.Finalize,
+        tempFile: File,
+        finalFile: File,
+    ) {
+        activeRecording = null
+        if (activeTempFile == tempFile) {
+            activeTempFile = null
+            activeFinalFile = null
+        }
+        _isStarting.value = false
+        _isRecording.value = false
+
+        val hasUsableFile = tempFile.exists() && tempFile.length() > 0L
+        val error = event.error
+        val isSuccess = error == VideoRecordEvent.Finalize.ERROR_NONE && hasUsableFile
+
+        if (!isSuccess) {
+            tempFile.delete()
+            val message = when (error) {
+                VideoRecordEvent.Finalize.ERROR_NO_VALID_DATA ->
+                    "Recording was too short to save. Try holding a little longer."
+                VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE ->
+                    "Recording stopped because the camera became inactive."
+                VideoRecordEvent.Finalize.ERROR_INSUFFICIENT_STORAGE ->
+                    "Not enough storage space to save the video."
+                VideoRecordEvent.Finalize.ERROR_NONE ->
+                    "Recorded video file was empty."
+                else ->
+                    "Recording failed (error $error)."
+            }
+            _errorMessage.value = message
+            Log.w(TAG, "Video recording finalize error=$error cause=${event.cause}")
+            return
+        }
+
+        if (!tempFile.renameTo(finalFile)) {
+            tempFile.delete()
+            _errorMessage.value = "Unable to finalize saved video file."
+            return
+        }
+
+        _lastSavedFilePath.value = finalFile.absolutePath
+        _selectedVideoPath.value = finalFile.absolutePath
+        _errorMessage.value = null
+        refreshVideos(appContext, selectPath = finalFile.absolutePath)
+        DriveSyncManager.onLocalRecordingSaved(appContext)
+    }
+
+    fun selectVideo(video: SavedVideo) {
+        if (_isRecording.value || _isStarting.value) return
+        _selectedVideoPath.value = video.path
+        _errorMessage.value = null
+    }
+
+    fun refreshVideos(context: Context, selectPath: String? = null) {
+        val appContext = context.applicationContext
+        Thread {
+            val loaded = scanVideos(appContext)
+            _videos.value = loaded
+
+            val desiredPath = selectPath ?: _selectedVideoPath.value
+            val matched = desiredPath?.let { target -> loaded.firstOrNull { it.path == target } }
+            _selectedVideoPath.value = when {
+                matched != null -> matched.path
+                loaded.isNotEmpty() -> loaded.first().path
+                else -> null
+            }
+        }.apply {
+            name = "VideoLibraryScan"
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun scanVideos(context: Context): List<SavedVideo> {
+        val videosDir = File(context.filesDir, VIDEOS_DIR_NAME)
+        val files = videosDir.listFiles { file ->
+            file.isFile &&
+                !file.name.startsWith(".") &&
+                file.length() > 0L &&
+                file.extension.equals("mp4", ignoreCase = true)
+        } ?: return emptyList()
+
+        return files
+            .sortedWith(
+                compareByDescending<File> { it.lastModified() }
+                    .thenByDescending { it.name },
+            )
+            .map { file ->
+                val metadata = readVideoMetadata(file)
+                SavedVideo(
+                    file = file,
+                    durationMs = metadata.durationMs,
+                    sizeBytes = file.length(),
+                    width = metadata.width,
+                    height = metadata.height,
+                )
+            }
+    }
+
+    private data class VideoMetadata(
+        val durationMs: Long = 0L,
+        val width: Int = 0,
+        val height: Int = 0,
+    )
+
+    private fun readVideoMetadata(file: File): VideoMetadata {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(file.absolutePath)
+            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull() ?: 0L
+            val rawWidth = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+                ?.toIntOrNull() ?: 0
+            val rawHeight = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+                ?.toIntOrNull() ?: 0
+            val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
+                ?.toIntOrNull() ?: 0
+            val (width, height) = if (rotation == 90 || rotation == 270) {
+                rawHeight to rawWidth
+            } else {
+                rawWidth to rawHeight
+            }
+            VideoMetadata(durationMs = durationMs, width = width, height = height)
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to read metadata for ${file.name}", e)
+            VideoMetadata()
+        } finally {
+            try {
+                retriever.release()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    companion object {
+        const val VIDEOS_DIR_NAME = "videos"
+        private const val TAG = "VideoRecorder"
+    }
+}

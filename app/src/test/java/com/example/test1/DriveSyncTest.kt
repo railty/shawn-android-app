@@ -123,4 +123,115 @@ class DriveSyncTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun sanitizeAndResolveVideoFileName_handlesMp4Extension() {
+        assertEquals(
+            "vacation_clip.mp4",
+            sanitizeDriveFileName("vacation_clip", "fallback.mp4", ".mp4"),
+        )
+        assertEquals(
+            "clip_1.mp4",
+            sanitizeDriveFileName("../clip:1.mp4", "fallback.mp4", ".mp4"),
+        )
+        assertEquals(
+            "demo.MP4",
+            sanitizeDriveFileName("demo.MP4", "fallback.mp4", ".mp4"),
+        )
+
+        val tempDir = Files.createTempDirectory("drive_sync_video_unique").toFile()
+        try {
+            File(tempDir, "clip.mp4").writeBytes(byteArrayOf(1, 2))
+            File(tempDir, "clip_1.mp4").writeBytes(byteArrayOf(3, 4))
+            assertEquals(
+                "clip_2.mp4",
+                resolveUniqueLocalFileName(tempDir, "clip.mp4", "old.mp4", ".mp4"),
+            )
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun applyRemoteChanges_routesAudioAndVideoToSeparateDirectories() {
+        val recordingsDir = Files.createTempDirectory("drive_sync_audio_dir").toFile()
+        val videosDir = Files.createTempDirectory("drive_sync_video_dir").toFile()
+        try {
+            val audioFile = File(recordingsDir, "recording_1.wav").apply {
+                writeBytes(byteArrayOf(1, 2))
+            }
+            val videoToRename = File(videosDir, "video_1.mp4").apply {
+                writeBytes(byteArrayOf(3, 4, 5))
+            }
+            val videoToDelete = File(videosDir, "video_2.mp4").apply {
+                writeBytes(byteArrayOf(6, 7))
+            }
+
+            val initial = DriveSyncMetadata(
+                isConnected = true,
+                folderId = "folder_1",
+                startPageToken = "token_1",
+                filesByDriveId = mapOf(
+                    "a1" to SyncedFileEntry("a1", audioFile.name, mediaType = SyncMediaType.AUDIO),
+                    "v1" to SyncedFileEntry("v1", videoToRename.name, mediaType = SyncMediaType.VIDEO),
+                    "v2" to SyncedFileEntry("v2", videoToDelete.name, mediaType = SyncMediaType.VIDEO),
+                ),
+            )
+
+            val changes = DriveChangesResult(
+                changes = listOf(
+                    DriveChange(
+                        fileId = "a1",
+                        removed = false,
+                        file = DriveFileInfo(id = "a1", name = "voice_clip", trashed = false),
+                    ),
+                    DriveChange(
+                        fileId = "v1",
+                        removed = false,
+                        file = DriveFileInfo(id = "v1", name = "demo_video", trashed = false),
+                    ),
+                    DriveChange(
+                        fileId = "v2",
+                        removed = true,
+                        file = null,
+                    ),
+                ),
+                newStartPageToken = "token_2",
+            )
+
+            val summary = applyRemoteChanges(
+                recordingsDir = recordingsDir,
+                metadata = initial,
+                changesResult = changes,
+                videosDir = videosDir,
+            )
+
+            assertEquals(2, summary.renamedCount)
+            assertEquals(1, summary.deletedCount)
+            assertTrue(File(recordingsDir, "voice_clip.wav").exists())
+            assertTrue(File(videosDir, "demo_video.mp4").exists())
+            assertFalse(videoToDelete.exists())
+            assertNull(summary.updatedMetadata.filesByDriveId["v2"])
+            assertEquals(
+                SyncMediaType.VIDEO,
+                summary.updatedMetadata.filesByDriveId["v1"]?.mediaType,
+            )
+            assertEquals(
+                SyncMediaType.AUDIO,
+                summary.updatedMetadata.filesByDriveId["a1"]?.mediaType,
+            )
+        } finally {
+            recordingsDir.deleteRecursively()
+            videosDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun parseSyncMediaType_defaultsLegacyOrUnknownToAudio() {
+        assertEquals(SyncMediaType.AUDIO, parseSyncMediaType(null))
+        assertEquals(SyncMediaType.AUDIO, parseSyncMediaType(""))
+        assertEquals(SyncMediaType.AUDIO, parseSyncMediaType("UNKNOWN"))
+        assertEquals(SyncMediaType.AUDIO, parseSyncMediaType("AUDIO"))
+        assertEquals(SyncMediaType.VIDEO, parseSyncMediaType("VIDEO"))
+    }
 }

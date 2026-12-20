@@ -5,11 +5,21 @@ import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 
+internal enum class SyncMediaType(
+    val dirName: String,
+    val extension: String,
+    val mimeType: String,
+) {
+    AUDIO(dirName = "recordings", extension = ".wav", mimeType = "audio/wav"),
+    VIDEO(dirName = "videos", extension = ".mp4", mimeType = "video/mp4"),
+}
+
 internal data class SyncedFileEntry(
     val driveFileId: String,
     val localFileName: String,
     val modifiedTime: String = "",
     val sizeBytes: Long = 0L,
+    val mediaType: SyncMediaType = SyncMediaType.AUDIO,
 )
 
 internal data class DriveSyncMetadata(
@@ -75,6 +85,7 @@ internal fun serializeDriveSyncMetadata(metadata: DriveSyncMetadata): String {
                     put("localFileName", entry.localFileName)
                     put("modifiedTime", entry.modifiedTime)
                     put("sizeBytes", entry.sizeBytes)
+                    put("mediaType", entry.mediaType.name)
                 },
             )
         }
@@ -96,11 +107,13 @@ internal fun parseDriveSyncMetadata(json: String): DriveSyncMetadata {
         val item = filesArray.optJSONObject(i) ?: continue
         val driveFileId = item.optString("driveFileId").takeIf { it.isNotEmpty() } ?: continue
         val localFileName = item.optString("localFileName").takeIf { it.isNotEmpty() } ?: continue
+        val mediaType = parseSyncMediaType(item.optString("mediaType", SyncMediaType.AUDIO.name))
         filesMap[driveFileId] = SyncedFileEntry(
             driveFileId = driveFileId,
             localFileName = localFileName,
             modifiedTime = item.optString("modifiedTime", ""),
             sizeBytes = item.optLong("sizeBytes", 0L),
+            mediaType = mediaType,
         )
     }
 
@@ -117,7 +130,22 @@ internal fun parseDriveSyncMetadata(json: String): DriveSyncMetadata {
     )
 }
 
-internal fun sanitizeDriveFileName(rawName: String, fallbackName: String): String {
+internal fun parseSyncMediaType(raw: String?): SyncMediaType =
+    when (raw) {
+        SyncMediaType.VIDEO.name -> SyncMediaType.VIDEO
+        else -> SyncMediaType.AUDIO
+    }
+
+internal fun sanitizeDriveFileName(
+    rawName: String,
+    fallbackName: String,
+    extension: String = ".wav",
+): String {
+    val normalizedExt = if (extension.startsWith(".")) {
+        extension.lowercase()
+    } else {
+        ".${extension.lowercase()}"
+    }
     val baseOnly = rawName
         .replace('\\', '/')
         .substringAfterLast('/')
@@ -132,31 +160,41 @@ internal fun sanitizeDriveFileName(rawName: String, fallbackName: String): Strin
         baseOnly
     }
 
-    val withExtension = if (safeBase.lowercase().endsWith(".wav")) {
+    val withExtension = if (safeBase.lowercase().endsWith(normalizedExt)) {
         safeBase
     } else {
-        "$safeBase.wav"
+        "$safeBase$normalizedExt"
     }
 
     return if (withExtension.length <= 120) {
         withExtension
     } else {
-        val stem = withExtension.removeSuffix(".wav").take(116).trimEnd()
-        "$stem.wav"
+        val maxStemLen = (120 - normalizedExt.length).coerceAtLeast(1)
+        val actualExt = withExtension.takeLast(normalizedExt.length)
+        val stem = withExtension.dropLast(normalizedExt.length).take(maxStemLen).trimEnd()
+        "$stem$actualExt"
     }
 }
 
 internal fun resolveUniqueLocalFileName(
-    recordingsDir: File,
+    targetDir: File,
     desiredName: String,
     currentName: String,
+    extension: String = ".wav",
 ): String {
     if (desiredName == currentName) return currentName
+    val normalizedExt = if (extension.startsWith(".")) {
+        extension.lowercase()
+    } else {
+        ".${extension.lowercase()}"
+    }
     var candidate = desiredName
-    val stem = desiredName.removeSuffix(".wav")
+    val hasMatchingExt = desiredName.lowercase().endsWith(normalizedExt)
+    val stem = if (hasMatchingExt) desiredName.dropLast(normalizedExt.length) else desiredName
+    val extSuffix = if (hasMatchingExt) desiredName.takeLast(normalizedExt.length) else normalizedExt
     var suffix = 1
-    while (File(recordingsDir, candidate).exists() && candidate != currentName) {
-        candidate = "${stem}_$suffix.wav"
+    while (File(targetDir, candidate).exists() && candidate != currentName) {
+        candidate = "${stem}_$suffix$extSuffix"
         suffix++
     }
     return candidate

@@ -73,8 +73,14 @@ class MicRecorder(
     @Volatile
     private var lastClip: RecordedClip? = null
 
+    @Volatile
+    var playbackGainSettings: PlaybackGainSettings = PlaybackGainSettings()
+
     private val _waveform = MutableStateFlow(List(barCount) { 0f })
     val waveform: StateFlow<List<Float>> = _waveform.asStateFlow()
+
+    private val _isRecording = MutableStateFlow(value = false)
+    val isRecording: StateFlow<Boolean> = _isRecording.asStateFlow()
 
     private val _hasRecording = MutableStateFlow(value = false)
     val hasRecording: StateFlow<Boolean> = _hasRecording.asStateFlow()
@@ -118,6 +124,7 @@ class MicRecorder(
 
             val keepRecording = AtomicBoolean(true)
             activeRecordFlag = keepRecording
+            _isRecording.value = true
             Thread {
                 recordLoop(appContext, keepRecording)
             }.apply {
@@ -132,6 +139,7 @@ class MicRecorder(
         synchronized(lock) {
             activeRecordFlag?.set(false)
             activeRecordFlag = null
+            _isRecording.value = false
         }
     }
 
@@ -163,6 +171,7 @@ class MicRecorder(
         synchronized(lock) {
             activeRecordFlag?.set(false)
             activeRecordFlag = null
+            _isRecording.value = false
             stopPlaybackLocked()
         }
     }
@@ -334,6 +343,23 @@ class MicRecorder(
     }
 
     private fun recordLoop(context: Context, keepRecording: AtomicBoolean) {
+        try {
+            recordLoopInternal(context, keepRecording)
+        } finally {
+            clearRecordFlag(keepRecording)
+        }
+    }
+
+    private fun clearRecordFlag(flag: AtomicBoolean) {
+        synchronized(lock) {
+            if (activeRecordFlag === flag) {
+                activeRecordFlag = null
+                _isRecording.value = false
+            }
+        }
+    }
+
+    private fun recordLoopInternal(context: Context, keepRecording: AtomicBoolean) {
         Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
 
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) !=
@@ -476,13 +502,12 @@ class MicRecorder(
             return
         }
 
-        // Auto-boost quiet recordings (up to 20x) so low-gain USB/emulator mics are audible
-        val gain = if (clip.peakSample > 0) {
-            ((0.85 * Short.MAX_VALUE) / clip.peakSample).coerceIn(1.0, 20.0)
-        } else {
-            1.0
-        }
-        Log.d(TAG, "Playback starting: ${clip.samples.size} samples, peak=${clip.peakSample}, gain=$gain")
+        val gainSettings = playbackGainSettings
+        val gain = computePlaybackGain(clip.peakSample, gainSettings)
+        Log.d(
+            TAG,
+            "Playback starting: ${clip.samples.size} samples, peak=${clip.peakSample}, autoBoost=${gainSettings.autoBoostEnabled}, gain=$gain",
+        )
 
         val playbackBars = ArrayDeque<Float>(barCount).apply {
             repeat(barCount) { addLast(0f) }

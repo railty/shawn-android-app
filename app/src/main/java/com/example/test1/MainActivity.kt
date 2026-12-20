@@ -1,7 +1,7 @@
 package com.example.test1
 
-import android.app.Activity
 import android.Manifest
+import android.app.Activity
 import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.os.Bundle
@@ -11,33 +11,17 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -46,17 +30,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.tooling.preview.Preview
-import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -64,12 +44,16 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.test1.ui.theme.Test1Theme
 import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.ApiException
-import java.io.File
-import java.text.NumberFormat
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-import kotlin.math.roundToInt
+
+enum class AppDestination(
+    val label: String,
+    val title: String,
+    val iconRes: Int,
+) {
+    AUDIO(label = "Audio", title = "Audio", iconRes = R.drawable.ic_mic),
+    VIDEO(label = "Video", title = "Video", iconRes = R.drawable.ic_videocam),
+    SETTINGS(label = "Settings", title = "Settings", iconRes = R.drawable.ic_settings),
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -78,45 +62,70 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             Test1Theme {
-                Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
-                    ToneButtonScreen(
-                        modifier = Modifier.padding(innerPadding),
-                    )
-                }
+                AppRoot()
             }
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ToneButtonScreen(modifier: Modifier = Modifier) {
+fun AppRoot() {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val isInPreview = LocalInspectionMode.current
 
-    var volume by remember { mutableFloatStateOf(ToneConfig.defaultVolume) }
-    var frequencyHz by remember { mutableFloatStateOf(ToneConfig.defaultFrequencyHz) }
+    var selectedDestination by rememberSaveable { mutableStateOf(AppDestination.AUDIO) }
+    var selectedAudioTab by rememberSaveable { mutableStateOf(AudioTab.RECORDER) }
+    var selectedVideoTab by rememberSaveable { mutableStateOf(VideoTab.RECORD) }
+    var isVideoFullscreen by rememberSaveable { mutableStateOf(false) }
+
+    var toneVolume by remember { mutableFloatStateOf(ToneConfig.defaultVolume) }
+    var toneFrequencyHz by remember { mutableFloatStateOf(ToneConfig.defaultFrequencyHz) }
+    var isTonePlaying by remember { mutableStateOf(false) }
+
+    var playbackGainSettings by remember {
+        mutableStateOf(
+            if (isInPreview) {
+                PlaybackGainSettings()
+            } else {
+                PlaybackSettingsStore.load(context)
+            },
+        )
+    }
 
     val tonePlayer = remember {
         TonePlayer(
-            initialFrequencyHz = frequencyHz.toDouble(),
-            initialAmplitude = volume.toDouble(),
+            initialFrequencyHz = toneFrequencyHz.toDouble(),
+            initialAmplitude = toneVolume.toDouble(),
         )
     }
-    val micRecorder = remember { MicRecorder() }
-
-    val playInteractionSource = remember { MutableInteractionSource() }
-    val isPlayPressed by playInteractionSource.collectIsPressedAsState()
-
-    val recordInteractionSource = remember { MutableInteractionSource() }
-    val isRecordPressed by recordInteractionSource.collectIsPressedAsState()
+    val initialGainSettings = playbackGainSettings
+    val micRecorder = remember {
+        MicRecorder().apply {
+            this.playbackGainSettings = initialGainSettings
+        }
+    }
+    val videoRecorder = remember { VideoRecorder() }
 
     var hasMicPermission by remember {
         mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
-                PackageManager.PERMISSION_GRANTED
+            isInPreview || ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO,
+            ) == PackageManager.PERMISSION_GRANTED,
+        )
+    }
+    var hasCameraPermission by remember {
+        mutableStateOf(
+            isInPreview || ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.CAMERA,
+            ) == PackageManager.PERMISSION_GRANTED,
         )
     }
     var permissionDenied by remember { mutableStateOf(false) }
+    var videoPermissionDenied by remember { mutableStateOf(false) }
 
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -125,7 +134,26 @@ fun ToneButtonScreen(modifier: Modifier = Modifier) {
         permissionDenied = !granted
     }
 
+    val videoPermissionsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) { results ->
+        val cameraGranted = results[Manifest.permission.CAMERA]
+            ?: (ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.CAMERA,
+            ) == PackageManager.PERMISSION_GRANTED)
+        val audioGranted = results[Manifest.permission.RECORD_AUDIO]
+            ?: (ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO,
+            ) == PackageManager.PERMISSION_GRANTED)
+        hasCameraPermission = cameraGranted
+        hasMicPermission = audioGranted
+        videoPermissionDenied = !cameraGranted
+    }
+
     val waveform by micRecorder.waveform.collectAsState()
+    val isRecording by micRecorder.isRecording.collectAsState()
     val hasRecording by micRecorder.hasRecording.collectAsState()
     val recordedDurationSec by micRecorder.recordedDurationSec.collectAsState()
     val recordedPeakPercent by micRecorder.recordedPeakPercent.collectAsState()
@@ -134,10 +162,19 @@ fun ToneButtonScreen(modifier: Modifier = Modifier) {
     val lastSavedFilePath by micRecorder.lastSavedFilePath.collectAsState()
     val recordings by micRecorder.recordings.collectAsState()
     val selectedRecordingPath by micRecorder.selectedRecordingPath.collectAsState()
+    val isCameraReady by videoRecorder.isCameraReady.collectAsState()
+    val isVideoStarting by videoRecorder.isStarting.collectAsState()
+    val isVideoRecording by videoRecorder.isRecording.collectAsState()
+    val videoRecordingDurationMs by videoRecorder.recordingDurationMs.collectAsState()
+    val useFrontCamera by videoRecorder.useFrontCamera.collectAsState()
+    val canSwitchCamera by videoRecorder.canSwitchCamera.collectAsState()
+    val includeVideoAudio by videoRecorder.includeAudio.collectAsState()
+    val videoError by videoRecorder.errorMessage.collectAsState()
+    val lastSavedVideoPath by videoRecorder.lastSavedFilePath.collectAsState()
+    val videos by videoRecorder.videos.collectAsState()
+    val selectedVideoPath by videoRecorder.selectedVideoPath.collectAsState()
     val driveStatus by DriveSyncManager.status.collectAsState()
     val driveFilesChangedRevision by DriveSyncManager.localFilesChangedRevision.collectAsState()
-    val isInPreview = LocalInspectionMode.current
-    val numberFormat = remember { NumberFormat.getIntegerInstance() }
 
     val driveAuthLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult(),
@@ -182,9 +219,10 @@ fun ToneButtonScreen(modifier: Modifier = Modifier) {
             }
     }
 
-    LaunchedEffect(context, micRecorder, isInPreview) {
+    LaunchedEffect(context, micRecorder, videoRecorder, isInPreview) {
         if (!isInPreview) {
             micRecorder.refreshRecordings(context)
+            videoRecorder.refreshVideos(context)
             DriveSyncManager.initialize(context)
         }
     }
@@ -192,43 +230,57 @@ fun ToneButtonScreen(modifier: Modifier = Modifier) {
     LaunchedEffect(driveFilesChangedRevision, isInPreview) {
         if (!isInPreview && driveFilesChangedRevision > 0) {
             micRecorder.refreshRecordings(context)
+            videoRecorder.refreshVideos(context)
         }
     }
 
-    LaunchedEffect(volume) {
-        tonePlayer.amplitude = volume.toDouble()
+    LaunchedEffect(playbackGainSettings) {
+        micRecorder.playbackGainSettings = playbackGainSettings
+        if (!isInPreview) {
+            PlaybackSettingsStore.save(context, playbackGainSettings)
+        }
     }
 
-    LaunchedEffect(frequencyHz) {
-        tonePlayer.frequencyHz = frequencyHz.toDouble()
+    LaunchedEffect(toneVolume) {
+        tonePlayer.amplitude = toneVolume.toDouble()
     }
 
-    LaunchedEffect(isPlayPressed) {
-        if (isPlayPressed) {
-            tonePlayer.start()
-        } else {
+    LaunchedEffect(toneFrequencyHz) {
+        tonePlayer.frequencyHz = toneFrequencyHz.toDouble()
+    }
+
+    LaunchedEffect(selectedDestination, selectedAudioTab, selectedVideoTab) {
+        if (selectedDestination != AppDestination.AUDIO || selectedAudioTab != AudioTab.RECORDER) {
+            micRecorder.stopAll()
+        }
+        if (selectedDestination != AppDestination.AUDIO || selectedAudioTab != AudioTab.TONE) {
+            isTonePlaying = false
             tonePlayer.stop()
         }
-    }
-
-    LaunchedEffect(isRecordPressed, hasMicPermission) {
-        if (isRecordPressed) {
-            if (hasMicPermission) {
-                micRecorder.start(context)
-            } else {
-                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-            }
-        } else {
-            micRecorder.stop()
+        if (selectedDestination != AppDestination.VIDEO || selectedVideoTab != VideoTab.RECORD) {
+            videoRecorder.stopRecording()
+        }
+        if (selectedDestination != AppDestination.VIDEO || selectedVideoTab != VideoTab.PLAYBACK) {
+            isVideoFullscreen = false
         }
     }
 
-    DisposableEffect(lifecycleOwner, tonePlayer, micRecorder, context, isInPreview) {
+    DisposableEffect(lifecycleOwner, tonePlayer, micRecorder, videoRecorder, context, isInPreview) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE) {
+                isTonePlaying = false
                 tonePlayer.stop()
                 micRecorder.stopAll()
+                videoRecorder.stopRecording()
             } else if (event == Lifecycle.Event.ON_RESUME && !isInPreview) {
+                hasMicPermission = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.RECORD_AUDIO,
+                ) == PackageManager.PERMISSION_GRANTED
+                hasCameraPermission = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.CAMERA,
+                ) == PackageManager.PERMISSION_GRANTED
                 if (DriveSyncManager.isConnected(context)) {
                     DriveSyncManager.triggerManualSync(context)
                 }
@@ -237,541 +289,163 @@ fun ToneButtonScreen(modifier: Modifier = Modifier) {
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            isTonePlaying = false
             tonePlayer.stop()
             micRecorder.stopAll()
+            videoRecorder.stopRecording()
         }
     }
 
-    val displayFreqHz = frequencyHz.roundToInt()
-    val minFreqHz = ToneConfig.minFrequencyHz
-    val maxFreqHz = ToneConfig.maxFrequencyHz
-    val nyquistHz = tonePlayer.nyquistFrequencyHz
-    val isRecording = isRecordPressed && hasMicPermission
+    val showFullscreenVideo = isVideoFullscreen &&
+        selectedDestination == AppDestination.VIDEO &&
+        selectedVideoTab == VideoTab.PLAYBACK
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp, vertical = 20.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        // --- Tone Generator Section ---
-        Text(
-            text = if (isPlayPressed) "Playing $displayFreqHz Hz..." else "Tone Generator ($displayFreqHz Hz)",
-            style = MaterialTheme.typography.headlineSmall,
-        )
-
-        Spacer(modifier = Modifier.height(20.dp))
-
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Text(
-                text = "Volume: ${(volume * 100).roundToInt()}%",
-                style = MaterialTheme.typography.titleMedium,
-            )
-            Slider(
-                value = volume,
-                onValueChange = { volume = it },
-                valueRange = 0f..1f,
-            )
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Text(
-                text = "Frequency: $displayFreqHz Hz",
-                style = MaterialTheme.typography.titleMedium,
-            )
-            Slider(
-                value = frequencyHz,
-                onValueChange = { frequencyHz = it },
-                valueRange = minFreqHz..maxFreqHz,
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = "${numberFormat.format(minFreqHz.roundToInt())} Hz",
-                    style = MaterialTheme.typography.labelSmall,
-                )
-                Text(
-                    text = "${numberFormat.format(maxFreqHz.roundToInt())} Hz",
-                    style = MaterialTheme.typography.labelSmall,
+    Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        topBar = {
+            if (!showFullscreenVideo) {
+                TopAppBar(
+                    title = { Text(selectedDestination.title) },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                    ),
                 )
             }
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-            ) {
-                ToneConfig.frequencyStepDeltas.forEach { delta ->
-                    OutlinedButton(
-                        onClick = {
-                            frequencyHz = (frequencyHz + delta).coerceIn(minFreqHz, maxFreqHz)
-                        },
-                    ) {
-                        Text(if (delta > 0) "+$delta" else delta.toString())
+        },
+        bottomBar = {
+            if (!showFullscreenVideo) {
+                NavigationBar {
+                    AppDestination.entries.forEach { destination ->
+                        NavigationBarItem(
+                            selected = selectedDestination == destination,
+                            onClick = { selectedDestination = destination },
+                            icon = {
+                                Icon(
+                                    painter = painterResource(destination.iconRes),
+                                    contentDescription = destination.label,
+                                )
+                            },
+                            label = { Text(destination.label) },
+                        )
                     }
                 }
             }
-            if (displayFreqHz >= nyquistHz) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = "Muted above this device's $nyquistHz Hz audio limit (half of ${tonePlayer.nativeSampleRate} Hz sample rate).",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
-        }
+        },
+    ) { innerPadding ->
+        val contentModifier = if (showFullscreenVideo) Modifier else Modifier.padding(innerPadding)
 
-        Spacer(modifier = Modifier.height(20.dp))
-
-        Button(
-            onClick = {},
-            interactionSource = playInteractionSource,
-        ) {
-            Text(
-                text = if (isPlayPressed) "Release to Stop" else "Hold to Play",
-                modifier = Modifier.padding(horizontal = 24.dp, vertical = 10.dp),
-            )
-        }
-
-        Spacer(modifier = Modifier.height(28.dp))
-        HorizontalDivider()
-        Spacer(modifier = Modifier.height(24.dp))
-
-        // --- Microphone Recorder & Waveform Section ---
-        Text(
-            text = when {
-                isRecording -> "Recording Microphone..."
-                isPlayingBack -> "Playing Recording..."
-                else -> "Microphone Waveform"
-            },
-            style = MaterialTheme.typography.titleLarge,
-        )
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        WaveformView(
-            amplitudes = waveform,
-            isRecording = isRecording,
-            isPlayingBack = isPlayingBack,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(110.dp),
-        )
-
-        if (hasRecording && !isRecording) {
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = if (recordedPeakPercent < 3) {
-                    "Captured mic peak: $recordedPeakPercent% (very quiet — check Emulator ⋮ → Microphone & Windows mic volume)"
-                } else {
-                    "Captured mic peak: $recordedPeakPercent%"
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = if (recordedPeakPercent < 3) {
-                    MaterialTheme.colorScheme.error
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-            )
-            lastSavedFilePath?.let { path ->
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "Saved: ${MicRecorder.RECORDINGS_DIR_NAME}/${File(path).name}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-
-        if (permissionDenied) {
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = "Microphone permission denied. Please grant access to record.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-            )
-        } else if (micError != null) {
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = micError.orEmpty(),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-            )
-        }
-
-        Spacer(modifier = Modifier.height(16.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
-        ) {
-            Button(
-                onClick = {},
-                interactionSource = recordInteractionSource,
-                colors = if (isRecording) {
-                    ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                } else {
-                    ButtonDefaults.buttonColors()
-                },
-            ) {
-                Text(
-                    text = if (isRecording) "Release to Stop" else "Hold to Record",
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
-                )
-            }
-
-            OutlinedButton(
-                onClick = { micRecorder.togglePlayback() },
-                enabled = hasRecording && !isRecording,
-            ) {
-                val durationLabel = String.format(Locale.US, "%.1fs", recordedDurationSec)
-                Text(
-                    text = if (isPlayingBack) {
-                        "Stop Playback"
-                    } else if (hasRecording) {
-                        "Play ($durationLabel)"
+        when (selectedDestination) {
+            AppDestination.AUDIO -> AudioScreen(
+                selectedTab = selectedAudioTab,
+                onSelectTab = { selectedAudioTab = it },
+                waveform = waveform,
+                isRecording = isRecording,
+                isPlayingBack = isPlayingBack,
+                hasRecording = hasRecording,
+                recordedDurationSec = recordedDurationSec,
+                recordedPeakPercent = recordedPeakPercent,
+                lastSavedFilePath = lastSavedFilePath,
+                permissionDenied = permissionDenied,
+                micError = micError,
+                recordings = recordings,
+                selectedRecordingPath = selectedRecordingPath,
+                onRecordStart = {
+                    if (hasMicPermission) {
+                        micRecorder.start(context)
                     } else {
-                        "Play Recording"
-                    },
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(24.dp))
-        HorizontalDivider()
-        Spacer(modifier = Modifier.height(16.dp))
-
-        GoogleDriveSyncSection(
-            status = driveStatus,
-            onConnect = startDriveConnect,
-            onSyncNow = { DriveSyncManager.triggerManualSync(context) },
-            onDisconnect = { DriveSyncManager.disconnect(context) },
-        )
-
-        Spacer(modifier = Modifier.height(20.dp))
-        HorizontalDivider()
-        Spacer(modifier = Modifier.height(16.dp))
-
-        SavedRecordingsSection(
-            recordings = recordings,
-            selectedPath = selectedRecordingPath,
-            isRecording = isRecording,
-            isPlayingBack = isPlayingBack,
-            onSelect = { recording -> micRecorder.selectRecording(recording) },
-        )
-    }
-}
-
-@Composable
-private fun GoogleDriveSyncSection(
-    status: DriveSyncStatus,
-    onConnect: () -> Unit,
-    onSyncNow: () -> Unit,
-    onDisconnect: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                text = "Google Drive Sync",
-                style = MaterialTheme.typography.titleMedium,
+                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    }
+                },
+                onRecordStop = {
+                    micRecorder.stop()
+                },
+                onTogglePlayback = {
+                    micRecorder.togglePlayback()
+                },
+                onSelectRecording = { recording ->
+                    micRecorder.selectRecording(recording)
+                },
+                toneVolume = toneVolume,
+                onToneVolumeChange = { toneVolume = it },
+                toneFrequencyHz = toneFrequencyHz,
+                onToneFrequencyChange = { toneFrequencyHz = it },
+                isTonePlaying = isTonePlaying,
+                nyquistFrequencyHz = tonePlayer.nyquistFrequencyHz,
+                nativeSampleRate = tonePlayer.nativeSampleRate,
+                onToneStart = {
+                    isTonePlaying = true
+                    tonePlayer.start()
+                },
+                onToneStop = {
+                    isTonePlaying = false
+                    tonePlayer.stop()
+                },
+                modifier = contentModifier,
             )
 
-            val subtitle = when {
-                !status.isConnected -> "Auto-upload recordings to \"${DriveSyncManager.DRIVE_FOLDER_NAME}\" and sync renames/deletes from Drive."
-                status.isSyncing -> "Syncing with Google Drive..."
-                status.lastSyncEpochMs > 0L -> {
-                    val timeLabel = formatSyncTime(status.lastSyncEpochMs)
-                    val detail = status.lastMessage?.let { " • $it" }.orEmpty()
-                    "Folder: ${DriveSyncManager.DRIVE_FOLDER_NAME}\nLast synced $timeLabel$detail"
-                }
-                else -> "Folder: ${DriveSyncManager.DRIVE_FOLDER_NAME}"
-            }
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
-            if (status.lastError != null) {
-                Text(
-                    text = status.lastError,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            } else if (!status.isConnected && status.lastMessage != null) {
-                Text(
-                    text = status.lastMessage,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                if (!status.isConnected) {
-                    Button(onClick = onConnect) {
-                        Text("Connect Google Drive")
-                    }
-                } else if (status.needsReauth) {
-                    Button(onClick = onConnect) {
-                        Text("Reconnect")
-                    }
-                    OutlinedButton(onClick = onDisconnect) {
-                        Text("Disconnect")
-                    }
-                } else {
-                    Button(
-                        onClick = onSyncNow,
-                        enabled = !status.isSyncing,
-                    ) {
-                        Text(if (status.isSyncing) "Syncing..." else "Sync Now")
-                    }
-                    OutlinedButton(
-                        onClick = onDisconnect,
-                        enabled = !status.isSyncing,
-                    ) {
-                        Text("Disconnect")
-                    }
-                }
-            }
-        }
-    }
-}
-
-private fun formatSyncTime(epochMs: Long): String =
-    SimpleDateFormat("MMM d, HH:mm:ss", Locale.US).format(Date(epochMs))
-
-@Composable
-private fun SavedRecordingsSection(
-    recordings: List<SavedRecording>,
-    selectedPath: String?,
-    isRecording: Boolean,
-    isPlayingBack: Boolean,
-    onSelect: (SavedRecording) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(
-            text = "Saved Recordings (${recordings.size})",
-            style = MaterialTheme.typography.titleMedium,
-        )
-
-        if (recordings.isEmpty()) {
-            Text(
-                text = "No saved recordings yet. Hold to Record to create one.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            return
-        }
-
-        recordings.forEach { recording ->
-            val isSelected = recording.path == selectedPath
-            val isPlayingItem = isSelected && isPlayingBack
-            val containerColor = when {
-                isPlayingItem -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.6f)
-                isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                else -> MaterialTheme.colorScheme.surface
-            }
-            val borderColor = when {
-                isPlayingItem -> MaterialTheme.colorScheme.tertiary
-                isSelected -> MaterialTheme.colorScheme.primary
-                else -> MaterialTheme.colorScheme.outlineVariant
-            }
-            val indicatorColor = when {
-                isPlayingItem -> MaterialTheme.colorScheme.tertiary
-                isSelected -> MaterialTheme.colorScheme.primary
-                else -> MaterialTheme.colorScheme.outline
-            }
-
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(enabled = !isRecording) { onSelect(recording) },
-                shape = RoundedCornerShape(10.dp),
-                color = containerColor,
-                border = BorderStroke(
-                    width = if (isSelected) 1.5.dp else 1.dp,
-                    color = borderColor,
-                ),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Canvas(modifier = Modifier.size(18.dp)) {
-                        val radius = size.minDimension / 2f
-                        drawCircle(
-                            color = indicatorColor,
-                            radius = radius - 1.dp.toPx(),
-                            style = Stroke(width = 1.75.dp.toPx()),
-                        )
-                        if (isSelected) {
-                            drawCircle(
-                                color = indicatorColor,
-                                radius = radius * 0.45f,
-                            )
-                        }
-                    }
-
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = formatRecordingDisplayName(recording.name),
-                            style = MaterialTheme.typography.bodyMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        val durationText = String.format(Locale.US, "%.1fs", recording.durationSec)
-                        val rateText = formatSampleRate(recording.sampleRate)
-                        val sizeText = formatFileSize(recording.sizeBytes)
-                        Text(
-                            text = "$durationText • $rateText • $sizeText",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-
-                    if (isSelected) {
-                        Text(
-                            text = if (isPlayingItem) "Playing" else "Selected",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = indicatorColor,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-private fun formatRecordingDisplayName(fileName: String): String {
-    val match = Regex("^recording_(\\d{8}_\\d{6}_\\d{3})(?:_\\d+)?\\.wav$")
-        .matchEntire(fileName)
-        ?: return fileName
-    return try {
-        val parser = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US)
-        val parsed = parser.parse(match.groupValues[1]) ?: return fileName
-        SimpleDateFormat("MMM d, HH:mm:ss", Locale.US).format(parsed)
-    } catch (_: Exception) {
-        fileName
-    }
-}
-
-private fun formatSampleRate(sampleRate: Int): String =
-    if (sampleRate % 1000 == 0) {
-        "${sampleRate / 1000} kHz"
-    } else {
-        String.format(Locale.US, "%.1f kHz", sampleRate / 1000f)
-    }
-
-private fun formatFileSize(bytes: Long): String =
-    if (bytes >= 1024L * 1024L) {
-        String.format(Locale.US, "%.1f MB", bytes / (1024f * 1024f))
-    } else {
-        String.format(Locale.US, "%.0f KB", (bytes / 1024f).coerceAtLeast(1f))
-    }
-
-@Composable
-fun WaveformView(
-    amplitudes: List<Float>,
-    isRecording: Boolean,
-    isPlayingBack: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    val recordingBarColor = MaterialTheme.colorScheme.error
-    val playbackBarColor = MaterialTheme.colorScheme.tertiary
-    val idleBarColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
-    val centerLineColor = MaterialTheme.colorScheme.outlineVariant
-
-    val borderColor = when {
-        isRecording -> recordingBarColor
-        isPlayingBack -> playbackBarColor
-        else -> MaterialTheme.colorScheme.outlineVariant
-    }
-
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-        border = BorderStroke(
-            width = 1.dp,
-            color = borderColor,
-        ),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val centerY = size.height / 2f
-
-                // Center baseline
-                drawLine(
-                    color = centerLineColor,
-                    start = Offset(0f, centerY),
-                    end = Offset(size.width, centerY),
-                    strokeWidth = 1.dp.toPx(),
-                )
-
-                if (amplitudes.isEmpty()) return@Canvas
-
-                val count = amplitudes.size
-                val slotWidth = size.width / count
-                val barWidth = (slotWidth * 0.6f).coerceIn(2f, 12f)
-                val maxHalfHeight = (size.height / 2f) - barWidth
-                val barColor = when {
-                    isRecording -> recordingBarColor
-                    isPlayingBack -> playbackBarColor
-                    else -> idleBarColor
-                }
-
-                amplitudes.forEachIndexed { index, amp ->
-                    val x = (index + 0.5f) * slotWidth
-                    val halfHeight = (amp.coerceIn(0f, 1f) * maxHalfHeight).coerceAtLeast(1.5f)
-                    drawLine(
-                        color = barColor,
-                        start = Offset(x, centerY - halfHeight),
-                        end = Offset(x, centerY + halfHeight),
-                        strokeWidth = barWidth,
-                        cap = StrokeCap.Round,
+            AppDestination.VIDEO -> VideoScreen(
+                selectedTab = selectedVideoTab,
+                onSelectTab = { selectedVideoTab = it },
+                hasCameraPermission = hasCameraPermission,
+                hasMicPermission = hasMicPermission,
+                permissionDenied = videoPermissionDenied,
+                isCameraReady = isCameraReady,
+                isStarting = isVideoStarting,
+                isRecording = isVideoRecording,
+                recordingDurationMs = videoRecordingDurationMs,
+                useFrontCamera = useFrontCamera,
+                canSwitchCamera = canSwitchCamera,
+                includeAudio = includeVideoAudio,
+                lastSavedFilePath = lastSavedVideoPath,
+                videoError = videoError,
+                videos = videos,
+                selectedVideoPath = selectedVideoPath,
+                onBindCamera = { previewView, useFront ->
+                    videoRecorder.bindCamera(context, lifecycleOwner, previewView, useFront)
+                },
+                onUnbindCamera = {
+                    videoRecorder.unbindCamera(context)
+                },
+                onRequestPermissions = {
+                    videoPermissionsLauncher.launch(
+                        arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO),
                     )
-                }
-            }
+                },
+                onToggleCamera = { videoRecorder.toggleCamera() },
+                onToggleIncludeAudio = { videoRecorder.toggleIncludeAudio() },
+                onRecordStart = {
+                    if (hasCameraPermission) {
+                        videoRecorder.startRecording(context, hasMicPermission)
+                    } else {
+                        videoPermissionsLauncher.launch(
+                            arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO),
+                        )
+                    }
+                },
+                onRecordStop = { videoRecorder.stopRecording() },
+                onSelectVideo = { video -> videoRecorder.selectVideo(video) },
+                isFullscreen = showFullscreenVideo,
+                onFullscreenChange = { isVideoFullscreen = it },
+                modifier = contentModifier,
+            )
+
+            AppDestination.SETTINGS -> SettingsScreen(
+                playbackGainSettings = playbackGainSettings,
+                onPlaybackGainSettingsChange = { playbackGainSettings = it },
+                driveStatus = driveStatus,
+                onDriveConnect = startDriveConnect,
+                onDriveSyncNow = { DriveSyncManager.triggerManualSync(context) },
+                onDriveDisconnect = { DriveSyncManager.disconnect(context) },
+                modifier = contentModifier,
+            )
         }
     }
 }
 
 @Preview(showBackground = true)
 @Composable
-fun ToneButtonScreenPreview() {
+private fun AppRootPreview() {
     Test1Theme {
-        ToneButtonScreen()
+        AppRoot()
     }
 }

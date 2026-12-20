@@ -69,15 +69,16 @@ internal class DriveRestClient {
         }
     }
 
-    fun uploadWavFile(
+    fun uploadFile(
         accessToken: String,
         folderId: String,
-        wavFile: File,
+        file: File,
+        mimeType: String,
     ): DriveFileInfo {
         val boundary = "funtalk_${UUID.randomUUID().toString().replace("-", "")}"
         val metadataJson = JSONObject().apply {
-            put("name", wavFile.name)
-            put("mimeType", WAV_MIME_TYPE)
+            put("name", file.name)
+            put("mimeType", mimeType)
             put("parents", JSONArray().put(folderId))
         }.toString()
 
@@ -87,11 +88,11 @@ internal class DriveRestClient {
                 "\r\n" +
                 metadataJson +
                 "\r\n--$boundary\r\n" +
-                "Content-Type: $WAV_MIME_TYPE\r\n" +
+                "Content-Type: $mimeType\r\n" +
                 "\r\n"
             ).toByteArray(Charsets.UTF_8)
         val footerBytes = "\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8)
-        val totalLength = headerBytes.size.toLong() + wavFile.length() + footerBytes.size.toLong()
+        val totalLength = headerBytes.size.toLong() + file.length() + footerBytes.size.toLong()
 
         val url = URL("$DRIVE_UPLOAD_BASE/files?uploadType=multipart&fields=id,name,modifiedTime,size")
         val connection = (url.openConnection() as HttpURLConnection).apply {
@@ -107,8 +108,8 @@ internal class DriveRestClient {
         return try {
             BufferedOutputStream(connection.outputStream).use { output ->
                 output.write(headerBytes)
-                FileInputStream(wavFile).use { input ->
-                    val buffer = ByteArray(8192)
+                FileInputStream(file).use { input ->
+                    val buffer = ByteArray(16384)
                     while (true) {
                         val read = input.read(buffer)
                         if (read < 0) break
@@ -122,11 +123,11 @@ internal class DriveRestClient {
             val responseJson = readJsonResponse(connection)
             DriveFileInfo(
                 id = responseJson.getString("id"),
-                name = responseJson.optString("name", wavFile.name),
-                mimeType = WAV_MIME_TYPE,
+                name = responseJson.optString("name", file.name),
+                mimeType = mimeType,
                 trashed = false,
                 modifiedTime = responseJson.optString("modifiedTime", ""),
-                sizeBytes = responseJson.optString("size", "").toLongOrNull() ?: wavFile.length(),
+                sizeBytes = responseJson.optString("size", "").toLongOrNull() ?: file.length(),
             )
         } finally {
             connection.disconnect()
@@ -281,9 +282,8 @@ internal class DriveRestClient {
         private const val DRIVE_API_BASE = "https://www.googleapis.com/drive/v3"
         private const val DRIVE_UPLOAD_BASE = "https://www.googleapis.com/upload/drive/v3"
         private const val FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
-        private const val WAV_MIME_TYPE = "audio/wav"
         private const val CONNECT_TIMEOUT_MS = 15_000
         private const val READ_TIMEOUT_MS = 30_000
-        private const val UPLOAD_READ_TIMEOUT_MS = 60_000
+        private const val UPLOAD_READ_TIMEOUT_MS = 180_000
     }
 }

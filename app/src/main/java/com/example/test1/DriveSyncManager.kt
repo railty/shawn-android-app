@@ -33,6 +33,7 @@ internal fun applyRemoteChanges(
     recordingsDir: File,
     metadata: DriveSyncMetadata,
     changesResult: DriveChangesResult,
+    videosDir: File = recordingsDir,
 ): RemoteChangeSummary {
     val updatedFiles = LinkedHashMap(metadata.filesByDriveId)
     var updatedFolderId = metadata.folderId
@@ -48,9 +49,14 @@ internal fun applyRemoteChanges(
         }
 
         val entry = updatedFiles[change.fileId] ?: continue
+        val targetDir = when (entry.mediaType) {
+            SyncMediaType.AUDIO -> recordingsDir
+            SyncMediaType.VIDEO -> videosDir
+        }
+        val extension = entry.mediaType.extension
 
         if (isDeleted) {
-            val localFile = File(recordingsDir, entry.localFileName)
+            val localFile = File(targetDir, entry.localFileName)
             if (localFile.exists() && localFile.delete()) {
                 deletedCount++
             } else if (!localFile.exists()) {
@@ -62,15 +68,16 @@ internal fun applyRemoteChanges(
         }
 
         if (fileInfo != null && fileInfo.name.isNotBlank()) {
-            val desiredName = sanitizeDriveFileName(fileInfo.name, entry.localFileName)
+            val desiredName = sanitizeDriveFileName(fileInfo.name, entry.localFileName, extension)
             if (desiredName != entry.localFileName) {
                 val targetName = resolveUniqueLocalFileName(
-                    recordingsDir = recordingsDir,
+                    targetDir = targetDir,
                     desiredName = desiredName,
                     currentName = entry.localFileName,
+                    extension = extension,
                 )
-                val sourceFile = File(recordingsDir, entry.localFileName)
-                val targetFile = File(recordingsDir, targetName)
+                val sourceFile = File(targetDir, entry.localFileName)
+                val targetFile = File(targetDir, targetName)
                 val renamedOk = if (sourceFile.exists()) {
                     sourceFile.renameTo(targetFile)
                 } else {
@@ -340,7 +347,8 @@ object DriveSyncManager {
         syncStore: DriveSyncStore,
         accessToken: String,
     ): SyncOutcome.Synced {
-        val recordingsDir = File(context.filesDir, MicRecorder.RECORDINGS_DIR_NAME)
+        val recordingsDir = File(context.filesDir, SyncMediaType.AUDIO.dirName)
+        val videosDir = File(context.filesDir, SyncMediaType.VIDEO.dirName)
         var metadata = syncStore.load()
         var renamedCount = 0
         var deletedCount = 0
@@ -350,7 +358,12 @@ object DriveSyncManager {
         val existingStartToken = metadata.startPageToken
         if (existingStartToken != null) {
             val changesResult = restClient.listChanges(accessToken, existingStartToken)
-            val summary = applyRemoteChanges(recordingsDir, metadata, changesResult)
+            val summary = applyRemoteChanges(
+                recordingsDir = recordingsDir,
+                metadata = metadata,
+                changesResult = changesResult,
+                videosDir = videosDir,
+            )
             metadata = summary.updatedMetadata
             renamedCount = summary.renamedCount
             deletedCount = summary.deletedCount
@@ -375,31 +388,47 @@ object DriveSyncManager {
             syncStore.save(metadata)
         }
 
-        // 4. Upload untracked local .wav files to Drive
-        val trackedFileNames = metadata.filesByDriveId.values
-            .map { it.localFileName }
-            .toMutableSet()
+        // 4. Upload untracked local audio (.wav) and video (.mp4) files to Drive
         val updatedFiles = LinkedHashMap(metadata.filesByDriveId)
+        val syncTargets = listOf(
+            SyncMediaType.AUDIO to recordingsDir,
+            SyncMediaType.VIDEO to videosDir,
+        )
 
-        val localWavFiles = recordingsDir.listFiles { file ->
-            file.isFile &&
-                !file.name.startsWith(".") &&
-                file.extension.equals("wav", ignoreCase = true)
-        }?.sortedBy { it.lastModified() }.orEmpty()
+        for ((mediaType, targetDir) in syncTargets) {
+            val extNoDot = mediaType.extension.removePrefix(".")
+            val trackedFileNames = updatedFiles.values
+                .filter { it.mediaType == mediaType }
+                .map { it.localFileName }
+                .toMutableSet()
 
-        for (wavFile in localWavFiles) {
-            if (wavFile.name in trackedFileNames) continue
-            val uploaded = restClient.uploadWavFile(accessToken, folderId, wavFile)
-            updatedFiles[uploaded.id] = SyncedFileEntry(
-                driveFileId = uploaded.id,
-                localFileName = wavFile.name,
-                modifiedTime = uploaded.modifiedTime,
-                sizeBytes = wavFile.length(),
-            )
-            trackedFileNames.add(wavFile.name)
-            uploadedCount++
-            metadata = metadata.copy(filesByDriveId = updatedFiles)
-            syncStore.save(metadata)
+            val localFiles = targetDir.listFiles { file ->
+                file.isFile &&
+                    !file.name.startsWith(".") &&
+                    file.length() > 0L &&
+                    file.extension.equals(extNoDot, ignoreCase = true)
+            }?.sortedBy { it.lastModified() }.orEmpty()
+
+            for (localFile in localFiles) {
+                if (localFile.name in trackedFileNames) continue
+                val uploaded = restClient.uploadFile(
+                    accessToken = accessToken,
+                    folderId = folderId,
+                    file = localFile,
+                    mimeType = mediaType.mimeType,
+                )
+                updatedFiles[uploaded.id] = SyncedFileEntry(
+                    driveFileId = uploaded.id,
+                    localFileName = localFile.name,
+                    modifiedTime = uploaded.modifiedTime,
+                    sizeBytes = localFile.length(),
+                    mediaType = mediaType,
+                )
+                trackedFileNames.add(localFile.name)
+                uploadedCount++
+                metadata = metadata.copy(filesByDriveId = updatedFiles)
+                syncStore.save(metadata)
+            }
         }
 
         // 5. Drop tracking entries only? No — keep entries for files that might still be in Drive;
