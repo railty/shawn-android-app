@@ -174,6 +174,7 @@ fun AppRoot() {
     val recordings by micRecorder.recordings.collectAsState()
     val selectedRecordingPath by micRecorder.selectedRecordingPath.collectAsState()
     val isCameraReady by videoRecorder.isCameraReady.collectAsState()
+    val previewAspectRatio by videoRecorder.previewAspectRatio.collectAsState()
     val isVideoStarting by videoRecorder.isStarting.collectAsState()
     val isVideoRecording by videoRecorder.isRecording.collectAsState()
     val videoRecordingDurationMs by videoRecorder.recordingDurationMs.collectAsState()
@@ -440,6 +441,7 @@ fun AppRoot() {
                 },
                 onRecordStop = { videoRecorder.stopRecording() },
                 onSelectVideo = { video -> videoRecorder.selectVideo(video) },
+                previewAspectRatio = previewAspectRatio,
                 isFullscreen = showFullscreenVideo,
                 onFullscreenChange = { isVideoFullscreen = it },
                 modifier = contentModifier,

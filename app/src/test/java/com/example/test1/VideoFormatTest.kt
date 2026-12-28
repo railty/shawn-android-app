@@ -35,4 +35,18 @@ class VideoFormatTest {
             formatVideoDisplayName("demo_video.mp4"),
         )
     }
+
+    @Test
+    fun computeDisplayAspectRatio_handlesRotationAndFallbacks() {
+        assertEquals(9f / 16f, computeDisplayAspectRatio(1280, 720, rotationDegrees = 90), 0.001f)
+        assertEquals(9f / 16f, computeDisplayAspectRatio(1280, 720, rotationDegrees = 270), 0.001f)
+        assertEquals(16f / 9f, computeDisplayAspectRatio(1280, 720, rotationDegrees = 0), 0.001f)
+        assertEquals(16f / 9f, computeDisplayAspectRatio(1280, 720, rotationDegrees = 180), 0.001f)
+        assertEquals(9f / 16f, computeDisplayAspectRatio(720, 1280, rotationDegrees = 0), 0.001f)
+        assertEquals(
+            DEFAULT_PORTRAIT_VIDEO_ASPECT_RATIO,
+            computeDisplayAspectRatio(0, 720, rotationDegrees = 90),
+            0.001f,
+        )
+    }
 }

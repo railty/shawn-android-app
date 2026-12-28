@@ -14,11 +14,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -116,6 +117,7 @@ fun VideoScreen(
     onRecordStart: () -> Unit,
     onRecordStop: () -> Unit,
     onSelectVideo: (SavedVideo) -> Unit,
+    previewAspectRatio: Float = DEFAULT_PORTRAIT_VIDEO_ASPECT_RATIO,
     isFullscreen: Boolean = false,
     onFullscreenChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
@@ -153,6 +155,7 @@ fun VideoScreen(
                 useFrontCamera = useFrontCamera,
                 canSwitchCamera = canSwitchCamera,
                 includeAudio = includeAudio,
+                previewAspectRatio = previewAspectRatio,
                 holdMode = holdMode,
                 onToggleHoldMode = { holdMode = !holdMode },
                 lastSavedFilePath = lastSavedFilePath,
@@ -197,6 +200,7 @@ private fun RecordTabContent(
     useFrontCamera: Boolean,
     canSwitchCamera: Boolean,
     includeAudio: Boolean,
+    previewAspectRatio: Float,
     holdMode: Boolean,
     onToggleHoldMode: () -> Unit,
     lastSavedFilePath: String?,
@@ -230,6 +234,7 @@ private fun RecordTabContent(
                 useFrontCamera = useFrontCamera,
                 canSwitchCamera = canSwitchCamera,
                 includeAudio = includeAudio,
+                previewAspectRatio = previewAspectRatio,
                 holdMode = holdMode,
                 onToggleHoldMode = onToggleHoldMode,
                 lastSavedFilePath = lastSavedFilePath,
@@ -302,6 +307,7 @@ private fun CameraRecorderCard(
     useFrontCamera: Boolean,
     canSwitchCamera: Boolean,
     includeAudio: Boolean,
+    previewAspectRatio: Float,
     holdMode: Boolean,
     onToggleHoldMode: () -> Unit,
     lastSavedFilePath: String?,
@@ -390,15 +396,8 @@ private fun CameraRecorderCard(
                 }
             }
 
-            // Camera preview container
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(4f / 3f)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color.Black),
-                contentAlignment = Alignment.Center,
-            ) {
+            // Camera preview sized to match the recorded video's aspect ratio (WYSIWYG).
+            VideoFrameBox(aspectRatio = previewAspectRatio) {
                 when {
                     isInPreview -> {
                         Column(
@@ -421,7 +420,7 @@ private fun CameraRecorderCard(
 
                     !hasCameraPermission -> {
                         Column(
-                            modifier = Modifier.padding(20.dp),
+                            modifier = Modifier.padding(16.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
@@ -451,7 +450,7 @@ private fun CameraRecorderCard(
                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                 )
                                 implementationMode = PreviewView.ImplementationMode.COMPATIBLE
-                                scaleType = PreviewView.ScaleType.FILL_CENTER
+                                scaleType = PreviewView.ScaleType.FIT_CENTER
                             }
                         }
 
@@ -1241,17 +1240,18 @@ private fun VideoPlayerCard(
                 }
             }
 
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(4f / 3f)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color.Black),
-                contentAlignment = Alignment.Center,
-            ) {
+            val videoAspectRatio = remember(video?.width, video?.height) {
+                if (video != null && video.width > 0 && video.height > 0) {
+                    computeDisplayAspectRatio(video.width, video.height)
+                } else {
+                    DEFAULT_PORTRAIT_VIDEO_ASPECT_RATIO
+                }
+            }
+
+            VideoFrameBox(aspectRatio = videoAspectRatio) {
                 if (video == null) {
                     Column(
-                        modifier = Modifier.padding(20.dp),
+                        modifier = Modifier.padding(16.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
@@ -1398,6 +1398,31 @@ private fun VideoPlayerCard(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun VideoFrameBox(
+    aspectRatio: Float,
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val safeRatio = aspectRatio.coerceIn(0.4f, 2.5f)
+    BoxWithConstraints(
+        modifier = modifier.fillMaxWidth(),
+        contentAlignment = Alignment.Center,
+    ) {
+        val maxFrameHeight = 340.dp
+        val fittedWidth = (maxFrameHeight * safeRatio).coerceAtMost(maxWidth)
+        val fittedHeight = fittedWidth / safeRatio
+        Box(
+            modifier = Modifier
+                .size(width = fittedWidth, height = fittedHeight)
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color.Black),
+            contentAlignment = Alignment.Center,
+            content = content,
+        )
     }
 }
 

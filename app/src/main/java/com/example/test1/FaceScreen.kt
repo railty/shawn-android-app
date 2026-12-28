@@ -69,10 +69,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.test1.ui.theme.Test1Theme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -624,7 +626,7 @@ private fun FilmTabContent(
 
 @Composable
 private fun WallTabContent(
-    store: FaceClipStore,
+    store: FaceClipStore?,
     primaryClip: FaceClipData?,
     selectedExpr: FaceExpression,
     onSelectExpr: (FaceExpression) -> Unit,
@@ -740,7 +742,7 @@ private fun WallTabContent(
 
 @Composable
 private fun DragTabContent(
-    store: FaceClipStore,
+    store: FaceClipStore?,
     primaryClip: FaceClipData?,
     secondaryClip: FaceClipData?,
     primaryPath: String?,
@@ -1160,7 +1162,7 @@ private fun ActTabContent(
 
 @Composable
 private fun FaceStageCard(
-    store: FaceClipStore,
+    store: FaceClipStore?,
     title: String,
     badge: String,
     imagePath: String?,
@@ -1218,16 +1220,21 @@ private fun FaceStageCard(
                     onClick = onClear,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(2.dp)
-                        .size(28.dp)
-                        .background(Color.Black.copy(alpha = 0.45f), CircleShape),
+                        .padding(2.dp),
                 ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_close),
-                        contentDescription = "Remove $title",
-                        tint = Color.White,
-                        modifier = Modifier.size(16.dp),
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .background(Color.Black.copy(alpha = 0.55f), CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_close),
+                            contentDescription = "Remove $title",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
                 }
             }
         }
@@ -1396,15 +1403,19 @@ private fun FaceCameraPreview(
 
 @Composable
 private fun FrameBitmapImage(
-    store: FaceClipStore,
+    store: FaceClipStore?,
     path: String,
     thumbnail: Boolean,
     contentDescription: String,
     modifier: Modifier = Modifier,
 ) {
-    val bitmap by produceState<Bitmap?>(initialValue = null, path, thumbnail) {
-        value = withContext(Dispatchers.IO) {
-            if (thumbnail) store.loadThumbnail(path) else store.loadBitmap(path)
+    val bitmap by produceState<Bitmap?>(initialValue = null, store, path, thumbnail) {
+        value = if (store == null) {
+            null
+        } else {
+            withContext(Dispatchers.IO) {
+                if (thumbnail) store.loadThumbnail(path) else store.loadBitmap(path)
+            }
         }
     }
 
@@ -1419,7 +1430,15 @@ private fun FrameBitmapImage(
     } else {
         Box(
             modifier = modifier.background(MaterialTheme.colorScheme.surfaceVariant),
-        )
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_face),
+                contentDescription = contentDescription,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                modifier = Modifier.size(if (thumbnail) 28.dp else 56.dp),
+            )
+        }
     }
 }
 
@@ -1639,5 +1658,118 @@ private fun FaceScreenPlaceholder(
             title = "Face Expression Changer",
             body = "Film 20s with guided prompts, sort frames with MediaPipe Face Landmarker, drag sliders, and act live.",
         )
+    }
+}
+
+private fun samplePreviewClip(includeAllExpressions: Boolean = true): FaceClipData {
+    val rawFrames = listOf(
+        FaceFrameRecord(0, 0L, "preview_0.jpg", RawExpressionVector(smile = 0.02f)),
+        FaceFrameRecord(1, 50L, "preview_1.jpg", RawExpressionVector(smile = 0.35f)),
+        FaceFrameRecord(2, 100L, "preview_2.jpg", RawExpressionVector(smile = 0.80f)),
+        FaceFrameRecord(3, 150L, "preview_3.jpg", RawExpressionVector(mouth = 0.82f)),
+        FaceFrameRecord(4, 200L, "preview_4.jpg", RawExpressionVector(oo = if (includeAllExpressions) 0.78f else 0.04f)),
+        FaceFrameRecord(5, 250L, "preview_5.jpg", RawExpressionVector(brows = 0.70f)),
+        FaceFrameRecord(6, 300L, "preview_6.jpg", RawExpressionVector(blink = 0.90f)),
+        FaceFrameRecord(7, 350L, "preview_7.jpg", RawExpressionVector(turnDeg = -28f)),
+        FaceFrameRecord(8, 400L, "preview_8.jpg", RawExpressionVector(turnDeg = 28f)),
+    )
+    return ExpressionCalibrator.calibrateClip(
+        clipId = "preview",
+        label = "Face 1 (Preview)",
+        rawFrames = rawFrames,
+        width = 320,
+        height = 400,
+    )
+}
+
+@Preview(name = "Face Drag Mode", showBackground = true, showSystemUi = true)
+@Composable
+private fun FaceDragPreview() {
+    val clip1 = remember { samplePreviewClip(includeAllExpressions = false) }
+    val clip2 = remember { samplePreviewClip(includeAllExpressions = true) }
+    Test1Theme {
+        Column(modifier = Modifier.fillMaxSize()) {
+            PrimaryTabRow(selectedTabIndex = FaceTab.DRAG.ordinal) {
+                FaceTab.entries.forEach { tab ->
+                    Tab(
+                        selected = tab == FaceTab.DRAG,
+                        onClick = {},
+                        text = { Text(tab.label) },
+                    )
+                }
+            }
+            Box(modifier = Modifier.weight(1f)) {
+                DragTabContent(
+                    store = null,
+                    primaryClip = clip1,
+                    secondaryClip = clip2,
+                    primaryPath = clip1.frames[2].imagePath,
+                    secondaryPath = clip2.frames[2].imagePath,
+                    transitionMode = "walk",
+                    sliderValues = ScaledExpressionVector(smile = 72f, turn = 15f),
+                    selectedExpr = FaceExpression.SMILE,
+                    onSliderChange = { _, _ -> },
+                    onResetCalm = {},
+                    onPickSecondary = {},
+                    onClearSecondary = {},
+                )
+            }
+            SessionActionBar(
+                hasPrimaryClip = true,
+                hasSecondaryClip = true,
+                isRecording = false,
+                recordedCount = 48,
+                isLoopPlaying = false,
+                isExporting = false,
+                exportedPrimary = null,
+                exportedSecondary = null,
+                onToggleRecord = {},
+                onToggleLoop = {},
+                onDownload = {},
+                onShare = {},
+            )
+        }
+    }
+}
+
+@Preview(name = "Face Frame Wall", showBackground = true, showSystemUi = true)
+@Composable
+private fun FaceWallPreview() {
+    val clip = remember { samplePreviewClip(includeAllExpressions = true) }
+    Test1Theme {
+        Column(modifier = Modifier.fillMaxSize()) {
+            PrimaryTabRow(selectedTabIndex = FaceTab.WALL.ordinal) {
+                FaceTab.entries.forEach { tab ->
+                    Tab(
+                        selected = tab == FaceTab.WALL,
+                        onClick = {},
+                        text = { Text(tab.label) },
+                    )
+                }
+            }
+            Box(modifier = Modifier.weight(1f)) {
+                WallTabContent(
+                    store = null,
+                    primaryClip = clip,
+                    selectedExpr = FaceExpression.SMILE,
+                    onSelectExpr = {},
+                    onFrameClick = {},
+                )
+            }
+            SessionActionBar(
+                hasPrimaryClip = true,
+                hasSecondaryClip = false,
+                isRecording = false,
+                recordedCount = 0,
+                isLoopPlaying = false,
+                isExporting = false,
+                exportedPrimary = null,
+                exportedSecondary = null,
+                onToggleRecord = {},
+                onToggleLoop = {},
+                onDownload = {},
+                onShare = {},
+            )
+        }
     }
 }

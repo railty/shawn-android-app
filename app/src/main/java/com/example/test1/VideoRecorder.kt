@@ -3,10 +3,15 @@ package com.example.test1
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.media.MediaMetadataRetriever
 import android.util.Log
+import androidx.camera.core.AspectRatio
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.MirrorMode
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.FallbackStrategy
 import androidx.camera.video.FileOutputOptions
@@ -68,6 +73,25 @@ internal fun formatDurationClock(durationMs: Long): String {
 internal fun formatResolution(width: Int, height: Int): String =
     if (width > 0 && height > 0) "${width}x${height}" else ""
 
+internal const val DEFAULT_PORTRAIT_VIDEO_ASPECT_RATIO = 9f / 16f
+internal const val DEFAULT_LANDSCAPE_VIDEO_ASPECT_RATIO = 16f / 9f
+
+internal fun computeDisplayAspectRatio(
+    width: Int,
+    height: Int,
+    rotationDegrees: Int = 0,
+    fallback: Float = DEFAULT_PORTRAIT_VIDEO_ASPECT_RATIO,
+): Float {
+    if (width <= 0 || height <= 0) return fallback
+    val normalizedRotation = ((rotationDegrees % 360) + 360) % 360
+    val (displayWidth, displayHeight) = if (normalizedRotation == 90 || normalizedRotation == 270) {
+        height to width
+    } else {
+        width to height
+    }
+    return (displayWidth.toFloat() / displayHeight.toFloat()).coerceIn(0.4f, 2.5f)
+}
+
 class VideoRecorder {
     private val bindGeneration = AtomicInteger(0)
     private var videoCapture: VideoCapture<Recorder>? = null
@@ -77,6 +101,9 @@ class VideoRecorder {
 
     private val _isCameraReady = MutableStateFlow(false)
     val isCameraReady: StateFlow<Boolean> = _isCameraReady.asStateFlow()
+
+    private val _previewAspectRatio = MutableStateFlow(DEFAULT_PORTRAIT_VIDEO_ASPECT_RATIO)
+    val previewAspectRatio: StateFlow<Float> = _previewAspectRatio.asStateFlow()
 
     private val _isStarting = MutableStateFlow(false)
     val isStarting: StateFlow<Boolean> = _isStarting.asStateFlow()
@@ -151,9 +178,16 @@ class VideoRecorder {
                         }
                     }
 
-                    val preview = Preview.Builder().build().also {
-                        it.surfaceProvider = previewView.surfaceProvider
-                    }
+                    val resolutionSelector = ResolutionSelector.Builder()
+                        .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
+                        .build()
+
+                    val preview = Preview.Builder()
+                        .setResolutionSelector(resolutionSelector)
+                        .build()
+                        .also {
+                            it.surfaceProvider = previewView.surfaceProvider
+                        }
 
                     val qualitySelector = QualitySelector.from(
                         Quality.HD,
@@ -161,8 +195,11 @@ class VideoRecorder {
                     )
                     val recorder = Recorder.Builder()
                         .setQualitySelector(qualitySelector)
+                        .setAspectRatio(AspectRatio.RATIO_16_9)
                         .build()
-                    val newVideoCapture = VideoCapture.withOutput(recorder)
+                    val newVideoCapture = VideoCapture.Builder(recorder)
+                        .setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
+                        .build()
 
                     cameraProvider.unbindAll()
                     cameraProvider.bindToLifecycle(
@@ -171,6 +208,25 @@ class VideoRecorder {
                         preview,
                         newVideoCapture,
                     )
+
+                    val isLandscape = context.resources.configuration.orientation ==
+                        Configuration.ORIENTATION_LANDSCAPE
+                    val fallbackRatio = if (isLandscape) {
+                        DEFAULT_LANDSCAPE_VIDEO_ASPECT_RATIO
+                    } else {
+                        DEFAULT_PORTRAIT_VIDEO_ASPECT_RATIO
+                    }
+                    val resolutionInfo = newVideoCapture.resolutionInfo ?: preview.resolutionInfo
+                    _previewAspectRatio.value = if (resolutionInfo != null) {
+                        computeDisplayAspectRatio(
+                            width = resolutionInfo.resolution.width,
+                            height = resolutionInfo.resolution.height,
+                            rotationDegrees = resolutionInfo.rotationDegrees,
+                            fallback = fallbackRatio,
+                        )
+                    } else {
+                        fallbackRatio
+                    }
 
                     videoCapture = newVideoCapture
                     _isCameraReady.value = true
