@@ -21,13 +21,13 @@ fun appFloat(key: String, fallback: Float): String {
 }
 
 android {
-    namespace = "com.example.test1"
+    namespace = "com.railty.shawnandroidapp"
     compileSdk {
         version = release(37)
     }
 
     defaultConfig {
-        applicationId = "com.example.test1"
+        applicationId = "com.railty.shawnandroidapp"
         minSdk = 28
         targetSdk = 37
         versionCode = providers.environmentVariable("VERSION_CODE").orNull?.toIntOrNull() ?: 1
