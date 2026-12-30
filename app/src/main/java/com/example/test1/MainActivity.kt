@@ -13,6 +13,7 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -20,6 +21,7 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -190,6 +192,8 @@ fun AppRoot() {
     val selectedPhotoPath by videoRecorder.selectedPhotoPath.collectAsState()
     val driveStatus by DriveSyncManager.status.collectAsState()
     val driveFilesChangedRevision by DriveSyncManager.localFilesChangedRevision.collectAsState()
+    val updateStatus by AppUpdateChecker.status.collectAsState()
+    var dismissedUpdateTag by rememberSaveable { mutableStateOf<String?>(null) }
 
     val driveAuthLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult(),
@@ -240,6 +244,7 @@ fun AppRoot() {
             videoRecorder.refreshVideos(context)
             videoRecorder.refreshPhotos(context)
             DriveSyncManager.initialize(context)
+            AppUpdateChecker.checkForUpdate(force = false)
         }
     }
 
@@ -483,7 +488,39 @@ fun AppRoot() {
                 onDriveConnect = startDriveConnect,
                 onDriveSyncNow = { DriveSyncManager.triggerManualSync(context) },
                 onDriveDisconnect = { DriveSyncManager.disconnect(context) },
+                updateStatus = updateStatus,
+                onCheckForUpdates = { AppUpdateChecker.checkForUpdate(force = true) },
+                onOpenUpdate = { release -> AppUpdateChecker.openUpdate(context, release) },
                 modifier = contentModifier,
+            )
+        }
+
+        val promptRelease = updateStatus.availableRelease
+        if (promptRelease != null && promptRelease.tag != dismissedUpdateTag) {
+            AlertDialog(
+                onDismissRequest = { dismissedUpdateTag = promptRelease.tag },
+                title = { Text("Update available") },
+                text = {
+                    Text(
+                        "Shawn Android App v${promptRelease.version} is ready " +
+                            "(you have v${updateStatus.currentVersion}). Download and install the latest APK?",
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            dismissedUpdateTag = promptRelease.tag
+                            AppUpdateChecker.openUpdate(context, promptRelease)
+                        },
+                    ) {
+                        Text("Update")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { dismissedUpdateTag = promptRelease.tag }) {
+                        Text("Later")
+                    }
+                },
             )
         }
     }

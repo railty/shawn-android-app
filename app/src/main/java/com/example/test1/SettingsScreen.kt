@@ -44,6 +44,9 @@ fun SettingsScreen(
     onDriveSyncNow: () -> Unit,
     onDriveDisconnect: () -> Unit,
     modifier: Modifier = Modifier,
+    updateStatus: AppUpdateStatus = AppUpdateStatus(),
+    onCheckForUpdates: () -> Unit = {},
+    onOpenUpdate: (AppReleaseInfo) -> Unit = {},
 ) {
     Column(
         modifier = modifier
@@ -70,6 +73,17 @@ fun SettingsScreen(
                     onConnect = onDriveConnect,
                     onSyncNow = onDriveSyncNow,
                     onDisconnect = onDriveDisconnect,
+                )
+            },
+        )
+
+        SettingsSection(
+            title = "App Updates",
+            content = {
+                AppUpdateCard(
+                    status = updateStatus,
+                    onCheckForUpdates = onCheckForUpdates,
+                    onOpenUpdate = onOpenUpdate,
                 )
             },
         )
@@ -354,6 +368,102 @@ private fun GoogleDriveSyncCard(
                         enabled = !status.isSyncing,
                     ) {
                         Text("Disconnect")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppUpdateCard(
+    status: AppUpdateStatus,
+    onCheckForUpdates: () -> Unit,
+    onOpenUpdate: (AppReleaseInfo) -> Unit,
+) {
+    val available = status.availableRelease
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_download),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(24.dp),
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "GitHub Releases",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Text(
+                        text = "Installed version: v${status.currentVersion}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            if (available != null) {
+                Text(
+                    text = "Version v${available.version} is available to download and install.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            } else if (status.lastError != null) {
+                Text(
+                    text = status.lastError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            } else if (status.lastMessage != null) {
+                val timeSuffix = if (status.lastCheckedEpochMs > 0L) {
+                    " • Checked ${formatSyncTime(status.lastCheckedEpochMs)}"
+                } else {
+                    ""
+                }
+                Text(
+                    text = "${status.lastMessage}$timeSuffix",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (available != null) {
+                    Button(onClick = { onOpenUpdate(available) }) {
+                        Text("Download Update")
+                    }
+                    OutlinedButton(
+                        onClick = onCheckForUpdates,
+                        enabled = !status.isChecking,
+                    ) {
+                        Text(if (status.isChecking) "Checking..." else "Check Again")
+                    }
+                } else {
+                    Button(
+                        onClick = onCheckForUpdates,
+                        enabled = !status.isChecking,
+                    ) {
+                        Text(if (status.isChecking) "Checking..." else "Check for Updates")
                     }
                 }
             }
