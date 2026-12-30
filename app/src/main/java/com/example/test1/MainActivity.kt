@@ -51,7 +51,7 @@ enum class AppDestination(
     val iconRes: Int,
 ) {
     AUDIO(label = "Audio", title = "Audio", iconRes = R.drawable.ic_mic),
-    VIDEO(label = "Video", title = "Video", iconRes = R.drawable.ic_videocam),
+    VIDEO(label = "Camera", title = "Camera", iconRes = R.drawable.ic_videocam),
     FACE(label = "Face", title = "Face Changer", iconRes = R.drawable.ic_face),
     SETTINGS(label = "Settings", title = "Settings", iconRes = R.drawable.ic_settings),
 }
@@ -177,6 +177,7 @@ fun AppRoot() {
     val previewAspectRatio by videoRecorder.previewAspectRatio.collectAsState()
     val isVideoStarting by videoRecorder.isStarting.collectAsState()
     val isVideoRecording by videoRecorder.isRecording.collectAsState()
+    val isCapturingPhoto by videoRecorder.isCapturingPhoto.collectAsState()
     val videoRecordingDurationMs by videoRecorder.recordingDurationMs.collectAsState()
     val useFrontCamera by videoRecorder.useFrontCamera.collectAsState()
     val canSwitchCamera by videoRecorder.canSwitchCamera.collectAsState()
@@ -185,6 +186,8 @@ fun AppRoot() {
     val lastSavedVideoPath by videoRecorder.lastSavedFilePath.collectAsState()
     val videos by videoRecorder.videos.collectAsState()
     val selectedVideoPath by videoRecorder.selectedVideoPath.collectAsState()
+    val photos by videoRecorder.photos.collectAsState()
+    val selectedPhotoPath by videoRecorder.selectedPhotoPath.collectAsState()
     val driveStatus by DriveSyncManager.status.collectAsState()
     val driveFilesChangedRevision by DriveSyncManager.localFilesChangedRevision.collectAsState()
 
@@ -235,6 +238,7 @@ fun AppRoot() {
         if (!isInPreview) {
             micRecorder.refreshRecordings(context)
             videoRecorder.refreshVideos(context)
+            videoRecorder.refreshPhotos(context)
             DriveSyncManager.initialize(context)
         }
     }
@@ -409,6 +413,7 @@ fun AppRoot() {
                 isCameraReady = isCameraReady,
                 isStarting = isVideoStarting,
                 isRecording = isVideoRecording,
+                isCapturingPhoto = isCapturingPhoto,
                 recordingDurationMs = videoRecordingDurationMs,
                 useFrontCamera = useFrontCamera,
                 canSwitchCamera = canSwitchCamera,
@@ -417,6 +422,8 @@ fun AppRoot() {
                 videoError = videoError,
                 videos = videos,
                 selectedVideoPath = selectedVideoPath,
+                photos = photos,
+                selectedPhotoPath = selectedPhotoPath,
                 onBindCamera = { previewView, useFront ->
                     videoRecorder.bindCamera(context, lifecycleOwner, previewView, useFront)
                 },
@@ -440,7 +447,17 @@ fun AppRoot() {
                     }
                 },
                 onRecordStop = { videoRecorder.stopRecording() },
+                onTakePhoto = {
+                    if (hasCameraPermission) {
+                        videoRecorder.takePhoto(context)
+                    } else {
+                        videoPermissionsLauncher.launch(
+                            arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO),
+                        )
+                    }
+                },
                 onSelectVideo = { video -> videoRecorder.selectVideo(video) },
+                onSelectPhoto = { photo -> videoRecorder.selectPhoto(photo) },
                 previewAspectRatio = previewAspectRatio,
                 isFullscreen = showFullscreenVideo,
                 onFullscreenChange = { isVideoFullscreen = it },

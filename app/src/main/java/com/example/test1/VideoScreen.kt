@@ -3,6 +3,7 @@ package com.example.test1
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.graphics.Bitmap
 import android.net.Uri
 import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
@@ -10,6 +11,7 @@ import androidx.annotation.OptIn
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -56,7 +58,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.LocalView
@@ -81,15 +85,48 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.test1.ui.theme.Test1Theme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 import kotlin.time.Duration.Companion.milliseconds
 
 enum class VideoTab(val label: String) {
-    RECORD("Record"),
-    PLAYBACK("Playback"),
+    RECORD("Capture"),
+    PLAYBACK("Gallery"),
 }
+
+enum class CaptureMode(val label: String) {
+    VIDEO("Video"),
+    PHOTO("Photo"),
+}
+
+private sealed interface SavedMediaItem {
+    val path: String
+    val lastModified: Long
+
+    data class Video(val value: SavedVideo) : SavedMediaItem {
+        override val path: String get() = value.path
+        override val lastModified: Long get() = value.file.lastModified()
+    }
+
+    data class Photo(val value: SavedPhoto) : SavedMediaItem {
+        override val path: String get() = value.path
+        override val lastModified: Long get() = value.file.lastModified()
+    }
+}
+
+private fun combineSavedMedia(
+    videos: List<SavedVideo>,
+    photos: List<SavedPhoto>,
+): List<SavedMediaItem> = buildList {
+    videos.forEach { add(SavedMediaItem.Video(it)) }
+    photos.forEach { add(SavedMediaItem.Photo(it)) }
+}.sortedWith(
+    compareByDescending<SavedMediaItem> { it.lastModified }
+        .thenByDescending { File(it.path).name },
+)
 
 @Composable
 fun VideoScreen(
@@ -101,6 +138,7 @@ fun VideoScreen(
     isCameraReady: Boolean,
     isStarting: Boolean,
     isRecording: Boolean,
+    isCapturingPhoto: Boolean = false,
     recordingDurationMs: Long,
     useFrontCamera: Boolean,
     canSwitchCamera: Boolean,
@@ -109,6 +147,8 @@ fun VideoScreen(
     videoError: String?,
     videos: List<SavedVideo>,
     selectedVideoPath: String?,
+    photos: List<SavedPhoto> = emptyList(),
+    selectedPhotoPath: String? = null,
     onBindCamera: (PreviewView, Boolean) -> Unit,
     onUnbindCamera: () -> Unit,
     onRequestPermissions: () -> Unit,
@@ -116,13 +156,25 @@ fun VideoScreen(
     onToggleIncludeAudio: () -> Unit,
     onRecordStart: () -> Unit,
     onRecordStop: () -> Unit,
+    onTakePhoto: () -> Unit = {},
     onSelectVideo: (SavedVideo) -> Unit,
+    onSelectPhoto: (SavedPhoto) -> Unit = {},
     previewAspectRatio: Float = DEFAULT_PORTRAIT_VIDEO_ASPECT_RATIO,
     isFullscreen: Boolean = false,
     onFullscreenChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var holdMode by rememberSaveable { mutableStateOf(false) }
+    var captureMode by rememberSaveable { mutableStateOf(CaptureMode.VIDEO) }
+    var selectedMediaIsPhoto by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(photos.size, videos.size, selectedPhotoPath, selectedVideoPath) {
+        if (selectedMediaIsPhoto && selectedPhotoPath == null && videos.isNotEmpty()) {
+            selectedMediaIsPhoto = false
+        } else if (!selectedMediaIsPhoto && selectedVideoPath == null && photos.isNotEmpty()) {
+            selectedMediaIsPhoto = true
+        }
+    }
 
     Column(modifier = modifier.fillMaxSize()) {
         if (!(isFullscreen && selectedTab == VideoTab.PLAYBACK)) {
@@ -145,12 +197,15 @@ fun VideoScreen(
 
         when (selectedTab) {
             VideoTab.RECORD -> RecordTabContent(
+                captureMode = captureMode,
+                onSelectCaptureMode = { captureMode = it },
                 hasCameraPermission = hasCameraPermission,
                 hasMicPermission = hasMicPermission,
                 permissionDenied = permissionDenied,
                 isCameraReady = isCameraReady,
                 isStarting = isStarting,
                 isRecording = isRecording,
+                isCapturingPhoto = isCapturingPhoto,
                 recordingDurationMs = recordingDurationMs,
                 useFrontCamera = useFrontCamera,
                 canSwitchCamera = canSwitchCamera,
@@ -162,6 +217,9 @@ fun VideoScreen(
                 videoError = videoError,
                 videos = videos,
                 selectedVideoPath = selectedVideoPath,
+                photos = photos,
+                selectedPhotoPath = selectedPhotoPath,
+                selectedMediaIsPhoto = selectedMediaIsPhoto,
                 onBindCamera = onBindCamera,
                 onUnbindCamera = onUnbindCamera,
                 onRequestPermissions = onRequestPermissions,
@@ -169,9 +227,19 @@ fun VideoScreen(
                 onToggleIncludeAudio = onToggleIncludeAudio,
                 onRecordStart = onRecordStart,
                 onRecordStop = onRecordStop,
+                onTakePhoto = {
+                    selectedMediaIsPhoto = true
+                    onTakePhoto()
+                },
                 onOpenPlayback = { onSelectTab(VideoTab.PLAYBACK) },
                 onSelectVideo = { video ->
+                    selectedMediaIsPhoto = false
                     onSelectVideo(video)
+                    onSelectTab(VideoTab.PLAYBACK)
+                },
+                onSelectPhoto = { photo ->
+                    selectedMediaIsPhoto = true
+                    onSelectPhoto(photo)
                     onSelectTab(VideoTab.PLAYBACK)
                 },
             )
@@ -179,9 +247,19 @@ fun VideoScreen(
             VideoTab.PLAYBACK -> PlaybackTabContent(
                 videos = videos,
                 selectedVideoPath = selectedVideoPath,
+                photos = photos,
+                selectedPhotoPath = selectedPhotoPath,
+                selectedMediaIsPhoto = selectedMediaIsPhoto,
                 isFullscreen = isFullscreen,
                 onFullscreenChange = onFullscreenChange,
-                onSelectVideo = onSelectVideo,
+                onSelectVideo = { video ->
+                    selectedMediaIsPhoto = false
+                    onSelectVideo(video)
+                },
+                onSelectPhoto = { photo ->
+                    selectedMediaIsPhoto = true
+                    onSelectPhoto(photo)
+                },
                 onGoToRecord = { onSelectTab(VideoTab.RECORD) },
             )
         }
@@ -190,12 +268,15 @@ fun VideoScreen(
 
 @Composable
 private fun RecordTabContent(
+    captureMode: CaptureMode,
+    onSelectCaptureMode: (CaptureMode) -> Unit,
     hasCameraPermission: Boolean,
     hasMicPermission: Boolean,
     permissionDenied: Boolean,
     isCameraReady: Boolean,
     isStarting: Boolean,
     isRecording: Boolean,
+    isCapturingPhoto: Boolean,
     recordingDurationMs: Long,
     useFrontCamera: Boolean,
     canSwitchCamera: Boolean,
@@ -207,6 +288,9 @@ private fun RecordTabContent(
     videoError: String?,
     videos: List<SavedVideo>,
     selectedVideoPath: String?,
+    photos: List<SavedPhoto>,
+    selectedPhotoPath: String?,
+    selectedMediaIsPhoto: Boolean,
     onBindCamera: (PreviewView, Boolean) -> Unit,
     onUnbindCamera: () -> Unit,
     onRequestPermissions: () -> Unit,
@@ -214,9 +298,13 @@ private fun RecordTabContent(
     onToggleIncludeAudio: () -> Unit,
     onRecordStart: () -> Unit,
     onRecordStop: () -> Unit,
+    onTakePhoto: () -> Unit,
     onOpenPlayback: () -> Unit,
     onSelectVideo: (SavedVideo) -> Unit,
+    onSelectPhoto: (SavedPhoto) -> Unit,
 ) {
+    val mediaItems = remember(videos, photos) { combineSavedMedia(videos, photos) }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
@@ -224,12 +312,15 @@ private fun RecordTabContent(
     ) {
         item(key = "camera_card") {
             CameraRecorderCard(
+                captureMode = captureMode,
+                onSelectCaptureMode = onSelectCaptureMode,
                 hasCameraPermission = hasCameraPermission,
                 hasMicPermission = hasMicPermission,
                 permissionDenied = permissionDenied,
                 isCameraReady = isCameraReady,
                 isStarting = isStarting,
                 isRecording = isRecording,
+                isCapturingPhoto = isCapturingPhoto,
                 recordingDurationMs = recordingDurationMs,
                 useFrontCamera = useFrontCamera,
                 canSwitchCamera = canSwitchCamera,
@@ -239,10 +330,12 @@ private fun RecordTabContent(
                 onToggleHoldMode = onToggleHoldMode,
                 lastSavedFilePath = lastSavedFilePath,
                 videoError = videoError,
-                hasSavedVideos = videos.isNotEmpty(),
-                selectedVideoDurationMs = videos
-                    .firstOrNull { it.path == selectedVideoPath }
-                    ?.durationMs ?: 0L,
+                hasSavedMedia = mediaItems.isNotEmpty(),
+                selectedVideoDurationMs = if (selectedMediaIsPhoto) {
+                    0L
+                } else {
+                    videos.firstOrNull { it.path == selectedVideoPath }?.durationMs ?: 0L
+                },
                 onBindCamera = onBindCamera,
                 onUnbindCamera = onUnbindCamera,
                 onRequestPermissions = onRequestPermissions,
@@ -250,19 +343,20 @@ private fun RecordTabContent(
                 onToggleIncludeAudio = onToggleIncludeAudio,
                 onRecordStart = onRecordStart,
                 onRecordStop = onRecordStop,
+                onTakePhoto = onTakePhoto,
                 onOpenPlayback = onOpenPlayback,
             )
         }
 
         item(key = "videos_header") {
             Text(
-                text = "Saved Videos (${videos.size})",
+                text = "Saved Media (${mediaItems.size})",
                 style = MaterialTheme.typography.titleMedium,
                 modifier = Modifier.padding(top = 4.dp, start = 4.dp, end = 4.dp),
             )
         }
 
-        if (videos.isEmpty()) {
+        if (mediaItems.isEmpty()) {
             item(key = "videos_empty") {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
@@ -271,7 +365,7 @@ private fun RecordTabContent(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 ) {
                     Text(
-                        text = "No saved videos yet. Record a clip above to see it here.",
+                        text = "No saved photos or videos yet. Capture one above to see it here.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(16.dp),
@@ -280,16 +374,25 @@ private fun RecordTabContent(
             }
         } else {
             items(
-                items = videos,
+                items = mediaItems,
                 key = { it.path },
-            ) { video ->
-                SavedVideoRow(
-                    video = video,
-                    isSelected = video.path == selectedVideoPath,
-                    isPlayingItem = false,
-                    enabled = !isRecording && !isStarting,
-                    onClick = { onSelectVideo(video) },
-                )
+            ) { item ->
+                when (item) {
+                    is SavedMediaItem.Video -> SavedVideoRow(
+                        video = item.value,
+                        isSelected = !selectedMediaIsPhoto && item.path == selectedVideoPath,
+                        isPlayingItem = false,
+                        enabled = !isRecording && !isStarting && !isCapturingPhoto,
+                        onClick = { onSelectVideo(item.value) },
+                    )
+
+                    is SavedMediaItem.Photo -> SavedPhotoRow(
+                        photo = item.value,
+                        isSelected = selectedMediaIsPhoto && item.path == selectedPhotoPath,
+                        enabled = !isRecording && !isStarting && !isCapturingPhoto,
+                        onClick = { onSelectPhoto(item.value) },
+                    )
+                }
             }
         }
     }
@@ -297,12 +400,15 @@ private fun RecordTabContent(
 
 @Composable
 private fun CameraRecorderCard(
+    captureMode: CaptureMode,
+    onSelectCaptureMode: (CaptureMode) -> Unit,
     hasCameraPermission: Boolean,
     hasMicPermission: Boolean,
     permissionDenied: Boolean,
     isCameraReady: Boolean,
     isStarting: Boolean,
     isRecording: Boolean,
+    isCapturingPhoto: Boolean,
     recordingDurationMs: Long,
     useFrontCamera: Boolean,
     canSwitchCamera: Boolean,
@@ -312,7 +418,7 @@ private fun CameraRecorderCard(
     onToggleHoldMode: () -> Unit,
     lastSavedFilePath: String?,
     videoError: String?,
-    hasSavedVideos: Boolean,
+    hasSavedMedia: Boolean,
     selectedVideoDurationMs: Long,
     onBindCamera: (PreviewView, Boolean) -> Unit,
     onUnbindCamera: () -> Unit,
@@ -321,6 +427,7 @@ private fun CameraRecorderCard(
     onToggleIncludeAudio: () -> Unit,
     onRecordStart: () -> Unit,
     onRecordStop: () -> Unit,
+    onTakePhoto: () -> Unit,
     onOpenPlayback: () -> Unit,
 ) {
     val isInPreview = LocalInspectionMode.current
@@ -348,7 +455,9 @@ private fun CameraRecorderCard(
                     text = when {
                         isRecording -> "Recording..."
                         isStarting -> "Starting..."
-                        else -> "Camera"
+                        isCapturingPhoto -> "Saving photo..."
+                        captureMode == CaptureMode.PHOTO -> "Photo"
+                        else -> "Video"
                     },
                     style = MaterialTheme.typography.titleMedium,
                     maxLines = 1,
@@ -359,39 +468,55 @@ private fun CameraRecorderCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Surface(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(enabled = !isRecording && !isStarting) { onToggleHoldMode() },
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                    ) {
-                        Text(
-                            text = if (holdMode) "Hold" else "Tap",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        )
-                    }
+                    if (captureMode == CaptureMode.VIDEO) {
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(enabled = !isRecording && !isStarting && !isCapturingPhoto) {
+                                    onToggleHoldMode()
+                                },
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                        ) {
+                            Text(
+                                text = if (holdMode) "Hold" else "Tap",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
 
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = if (isRecording) {
-                            MaterialTheme.colorScheme.errorContainer
-                        } else {
-                            MaterialTheme.colorScheme.secondaryContainer
-                        },
-                    ) {
-                        Text(
-                            text = formatDurationClock(recordingDurationMs),
-                            style = MaterialTheme.typography.labelLarge,
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
                             color = if (isRecording) {
-                                MaterialTheme.colorScheme.onErrorContainer
+                                MaterialTheme.colorScheme.errorContainer
                             } else {
-                                MaterialTheme.colorScheme.onSecondaryContainer
+                                MaterialTheme.colorScheme.secondaryContainer
                             },
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        )
+                        ) {
+                            Text(
+                                text = formatDurationClock(recordingDurationMs),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (isRecording) {
+                                    MaterialTheme.colorScheme.onErrorContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                },
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                    } else {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                        ) {
+                            Text(
+                                text = "JPEG",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -498,7 +623,7 @@ private fun CameraRecorderCard(
                             }
                         }
 
-                        if (!isRecording && !isStarting) {
+                        if (!isRecording && !isStarting && !isCapturingPhoto) {
                             Row(
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
@@ -506,42 +631,44 @@ private fun CameraRecorderCard(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                val audioActive = includeAudio && hasMicPermission
-                                Surface(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(100.dp))
-                                        .clickable {
-                                            if (!hasMicPermission) {
-                                                onRequestPermissions()
-                                                if (!includeAudio) {
+                                if (captureMode == CaptureMode.VIDEO) {
+                                    val audioActive = includeAudio && hasMicPermission
+                                    Surface(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(100.dp))
+                                            .clickable {
+                                                if (!hasMicPermission) {
+                                                    onRequestPermissions()
+                                                    if (!includeAudio) {
+                                                        onToggleIncludeAudio()
+                                                    }
+                                                } else {
                                                     onToggleIncludeAudio()
                                                 }
-                                            } else {
-                                                onToggleIncludeAudio()
                                             }
-                                        }
-                                        .semantics(mergeDescendants = true) {},
-                                    shape = RoundedCornerShape(100.dp),
-                                    color = Color.Black.copy(alpha = 0.6f),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
+                                            .semantics(mergeDescendants = true) {},
+                                        shape = RoundedCornerShape(100.dp),
+                                        color = Color.Black.copy(alpha = 0.6f),
                                     ) {
-                                        Icon(
-                                            painter = painterResource(
-                                                if (audioActive) R.drawable.ic_mic else R.drawable.ic_volume_off,
-                                            ),
-                                            contentDescription = if (audioActive) "Audio on" else "Audio off",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                        Text(
-                                            text = if (audioActive) "Mic On" else "Muted",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = Color.White,
-                                        )
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Icon(
+                                                painter = painterResource(
+                                                    if (audioActive) R.drawable.ic_mic else R.drawable.ic_volume_off,
+                                                ),
+                                                contentDescription = if (audioActive) "Audio on" else "Audio off",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Text(
+                                                text = if (audioActive) "Mic On" else "Muted",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color.White,
+                                            )
+                                        }
                                     }
                                 }
 
@@ -574,13 +701,90 @@ private fun CameraRecorderCard(
                 }
             }
 
+            // Mode toggle (Video / Photo)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CaptureMode.entries.forEach { mode ->
+                    val selected = captureMode == mode
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(enabled = !isRecording && !isStarting && !isCapturingPhoto) {
+                                onSelectCaptureMode(mode)
+                            },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        },
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 8.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                painter = painterResource(
+                                    if (mode == CaptureMode.PHOTO) R.drawable.ic_photo_camera else R.drawable.ic_videocam,
+                                ),
+                                contentDescription = null,
+                                tint = if (selected) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.size(6.dp))
+                            Text(
+                                text = mode.label,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
             // Action button row — mirrors AudioScreen's RecorderControlCard layout.
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (holdMode) {
+                if (captureMode == CaptureMode.PHOTO) {
+                    Button(
+                        onClick = onTakePhoto,
+                        enabled = (!hasCameraPermission || isCameraReady) && !isCapturingPhoto && !isRecording && !isStarting,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(52.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_photo_camera),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.size(8.dp))
+                        Text(
+                            text = if (isCapturingPhoto) "Saving..." else "Take Photo",
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                } else if (holdMode) {
                     HoldActionButton(
                         isActive = isRecording || isStarting,
                         enabled = !hasCameraPermission || isCameraReady || isRecording,
@@ -649,7 +853,7 @@ private fun CameraRecorderCard(
 
                 OutlinedButton(
                     onClick = onOpenPlayback,
-                    enabled = hasSavedVideos && !isRecording && !isStarting,
+                    enabled = hasSavedMedia && !isRecording && !isStarting && !isCapturingPhoto,
                     modifier = Modifier
                         .weight(1f)
                         .height(52.dp),
@@ -662,10 +866,10 @@ private fun CameraRecorderCard(
                     )
                     Spacer(modifier = Modifier.size(6.dp))
                     Text(
-                        text = if (hasSavedVideos && selectedVideoDurationMs > 0L) {
-                            "Play (${formatDurationClock(selectedVideoDurationMs)})"
+                        text = if (hasSavedMedia && selectedVideoDurationMs > 0L) {
+                            "Gallery (${formatDurationClock(selectedVideoDurationMs)})"
                         } else {
-                            "Playback"
+                            "Gallery"
                         },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -677,7 +881,7 @@ private fun CameraRecorderCard(
             when {
                 permissionDenied && !hasCameraPermission -> {
                     VideoMessageBanner(
-                        text = "Camera permission denied. Please grant access to record video.",
+                        text = "Camera permission denied. Please grant access to capture photos or video.",
                         isError = true,
                     )
                 }
@@ -686,16 +890,22 @@ private fun CameraRecorderCard(
                     VideoMessageBanner(text = videoError, isError = true)
                 }
 
-                hasCameraPermission && includeAudio && !hasMicPermission -> {
+                captureMode == CaptureMode.VIDEO && hasCameraPermission && includeAudio && !hasMicPermission -> {
                     VideoMessageBanner(
                         text = "Microphone permission not granted — videos will record without audio.",
                         isError = false,
                     )
                 }
 
-                lastSavedFilePath != null && !isRecording -> {
+                lastSavedFilePath != null && !isRecording && !isCapturingPhoto -> {
+                    val savedFile = File(lastSavedFilePath)
+                    val savedFolder = if (savedFile.extension.equals("jpg", ignoreCase = true)) {
+                        VideoRecorder.PHOTOS_DIR_NAME
+                    } else {
+                        VideoRecorder.VIDEOS_DIR_NAME
+                    }
                     Text(
-                        text = "Saved • ${VideoRecorder.VIDEOS_DIR_NAME}/${File(lastSavedFilePath).name}",
+                        text = "Saved • $savedFolder/${savedFile.name}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -705,7 +915,11 @@ private fun CameraRecorderCard(
 
                 else -> {
                     Text(
-                        text = "Clips save locally and sync to Google Drive when connected.",
+                        text = if (captureMode == CaptureMode.PHOTO) {
+                            "Photos save locally in JPEG format."
+                        } else {
+                            "Clips save locally and sync to Google Drive when connected."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -721,14 +935,23 @@ private fun CameraRecorderCard(
 private fun PlaybackTabContent(
     videos: List<SavedVideo>,
     selectedVideoPath: String?,
+    photos: List<SavedPhoto>,
+    selectedPhotoPath: String?,
+    selectedMediaIsPhoto: Boolean,
     isFullscreen: Boolean,
     onFullscreenChange: (Boolean) -> Unit,
     onSelectVideo: (SavedVideo) -> Unit,
+    onSelectPhoto: (SavedPhoto) -> Unit,
     onGoToRecord: () -> Unit,
 ) {
     val selectedVideo = remember(videos, selectedVideoPath) {
         videos.firstOrNull { it.path == selectedVideoPath } ?: videos.firstOrNull()
     }
+    val selectedPhoto = remember(photos, selectedPhotoPath) {
+        photos.firstOrNull { it.path == selectedPhotoPath } ?: photos.firstOrNull()
+    }
+    val showPhoto = selectedMediaIsPhoto && selectedPhoto != null
+    val mediaItems = remember(videos, photos) { combineSavedMedia(videos, photos) }
     val isInPreview = LocalInspectionMode.current
     val context = LocalContext.current
     val view = LocalView.current
@@ -750,8 +973,9 @@ private fun PlaybackTabContent(
         }
     }
 
-    LaunchedEffect(selectedVideo?.path) {
-        if (selectedVideo == null && isFullscreen) {
+    LaunchedEffect(selectedVideo?.path, selectedPhoto?.path, showPhoto) {
+        val hasSelection = showPhoto || selectedVideo != null
+        if (!hasSelection && isFullscreen) {
             onFullscreenChange(false)
         }
     }
@@ -886,6 +1110,14 @@ private fun PlaybackTabContent(
         isScrubbing = false
     }
 
+    if (isFullscreen && showPhoto) {
+        FullscreenPhotoOverlay(
+            photo = selectedPhoto,
+            onExitFullscreen = { onFullscreenChange(false) },
+        )
+        return
+    }
+
     if (isFullscreen && selectedVideo != null) {
         FullscreenVideoOverlay(
             video = selectedVideo,
@@ -905,40 +1137,54 @@ private fun PlaybackTabContent(
         return
     }
 
+    LaunchedEffect(showPhoto, exoPlayer) {
+        if (showPhoto) {
+            exoPlayer?.pause()
+        }
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item(key = "player_card") {
-            VideoPlayerCard(
-                video = selectedVideo,
-                exoPlayer = exoPlayer,
-                isPlaying = isPlaying,
-                isMuted = isMuted,
-                isFullscreen = isFullscreen,
-                sliderValue = sliderValue,
-                sliderMax = sliderMax,
-                displayDurationMs = displayDurationMs,
-                playbackError = playbackError,
-                onTogglePlayPause = onTogglePlayPause,
-                onToggleMute = { isMuted = !isMuted },
-                onToggleFullscreen = { onFullscreenChange(!isFullscreen) },
-                onScrubChange = onScrubChange,
-                onScrubFinished = onScrubFinished,
-                onGoToRecord = onGoToRecord,
-            )
+            if (showPhoto) {
+                PhotoViewerCard(
+                    photo = selectedPhoto,
+                    onToggleFullscreen = { onFullscreenChange(!isFullscreen) },
+                    onGoToRecord = onGoToRecord,
+                )
+            } else {
+                VideoPlayerCard(
+                    video = selectedVideo,
+                    exoPlayer = exoPlayer,
+                    isPlaying = isPlaying,
+                    isMuted = isMuted,
+                    isFullscreen = isFullscreen,
+                    sliderValue = sliderValue,
+                    sliderMax = sliderMax,
+                    displayDurationMs = displayDurationMs,
+                    playbackError = playbackError,
+                    onTogglePlayPause = onTogglePlayPause,
+                    onToggleMute = { isMuted = !isMuted },
+                    onToggleFullscreen = { onFullscreenChange(!isFullscreen) },
+                    onScrubChange = onScrubChange,
+                    onScrubFinished = onScrubFinished,
+                    onGoToRecord = onGoToRecord,
+                )
+            }
         }
 
         item(key = "playback_videos_header") {
             Text(
-                text = "Saved Videos (${videos.size})",
+                text = "Saved Media (${mediaItems.size})",
                 style = MaterialTheme.typography.titleMedium,
                 modifier = Modifier.padding(top = 4.dp, start = 4.dp, end = 4.dp),
             )
         }
 
-        if (videos.isEmpty()) {
+        if (mediaItems.isEmpty()) {
             item(key = "playback_videos_empty") {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
@@ -947,7 +1193,7 @@ private fun PlaybackTabContent(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 ) {
                     Text(
-                        text = "No videos yet. Switch to Record to capture your first clip.",
+                        text = "No photos or videos yet. Switch to Capture to take your first shot.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(16.dp),
@@ -956,17 +1202,30 @@ private fun PlaybackTabContent(
             }
         } else {
             items(
-                items = videos,
+                items = mediaItems,
                 key = { it.path },
-            ) { video ->
-                val isSelected = video.path == selectedVideo?.path
-                SavedVideoRow(
-                    video = video,
-                    isSelected = isSelected,
-                    isPlayingItem = isSelected && isPlaying,
-                    enabled = true,
-                    onClick = { onSelectVideo(video) },
-                )
+            ) { item ->
+                when (item) {
+                    is SavedMediaItem.Video -> {
+                        val isSelected = !showPhoto && item.path == selectedVideo?.path
+                        SavedVideoRow(
+                            video = item.value,
+                            isSelected = isSelected,
+                            isPlayingItem = isSelected && isPlaying,
+                            enabled = true,
+                            onClick = { onSelectVideo(item.value) },
+                        )
+                    }
+
+                    is SavedMediaItem.Photo -> {
+                        SavedPhotoRow(
+                            photo = item.value,
+                            isSelected = showPhoto && item.path == selectedPhoto.path,
+                            enabled = true,
+                            onClick = { onSelectPhoto(item.value) },
+                        )
+                    }
+                }
             }
         }
     }
@@ -1539,6 +1798,280 @@ private fun SavedVideoRow(
             if (isSelected) {
                 Text(
                     text = if (isPlayingItem) "Playing" else "Selected",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = indicatorColor,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PhotoViewerCard(
+    photo: SavedPhoto,
+    onToggleFullscreen: () -> Unit,
+    onGoToRecord: () -> Unit,
+) {
+    val isInPreview = LocalInspectionMode.current
+    var bitmap by remember(photo.path) { mutableStateOf<Bitmap?>(null) }
+
+    LaunchedEffect(photo.path, isInPreview) {
+        if (!isInPreview && photo.file.exists()) {
+            bitmap = withContext(Dispatchers.IO) { decodePhotoBitmap(photo.file) }
+        }
+    }
+
+    val photoAspectRatio = remember(photo.width, photo.height) {
+        if (photo.width > 0 && photo.height > 0) {
+            computeDisplayAspectRatio(photo.width, photo.height)
+        } else {
+            DEFAULT_PORTRAIT_VIDEO_ASPECT_RATIO
+        }
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = formatPhotoDisplayName(photo.name),
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(modifier = Modifier.size(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                ) {
+                    Text(
+                        text = "Photo",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+            }
+
+            VideoFrameBox(aspectRatio = photoAspectRatio) {
+                val loaded = bitmap
+                if (loaded != null) {
+                    Image(
+                        bitmap = loaded.asImageBitmap(),
+                        contentDescription = formatPhotoDisplayName(photo.name),
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_photo_camera),
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.7f),
+                            modifier = Modifier.size(40.dp),
+                        )
+                        Text(
+                            text = if (isInPreview) "Photo preview" else "Loading photo...",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.8f),
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Button(
+                    onClick = onToggleFullscreen,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_fullscreen),
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.size(6.dp))
+                    Text("Full screen")
+                }
+
+                OutlinedButton(
+                    onClick = onGoToRecord,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_photo_camera),
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.size(6.dp))
+                    Text("Capture")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FullscreenPhotoOverlay(
+    photo: SavedPhoto,
+    onExitFullscreen: () -> Unit,
+) {
+    val isInPreview = LocalInspectionMode.current
+    var bitmap by remember(photo.path) { mutableStateOf<Bitmap?>(null) }
+
+    LaunchedEffect(photo.path, isInPreview) {
+        if (!isInPreview && photo.file.exists()) {
+            bitmap = withContext(Dispatchers.IO) { decodePhotoBitmap(photo.file) }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black),
+    ) {
+        val loaded = bitmap
+        if (loaded != null) {
+            Image(
+                bitmap = loaded.asImageBitmap(),
+                contentDescription = formatPhotoDisplayName(photo.name),
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .safeDrawingPadding()
+                .padding(12.dp),
+        ) {
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .clip(RoundedCornerShape(100.dp))
+                    .clickable(onClick = onExitFullscreen),
+                shape = RoundedCornerShape(100.dp),
+                color = Color.Black.copy(alpha = 0.6f),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.3f)),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_fullscreen_exit),
+                        contentDescription = "Exit full screen",
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = "Exit",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Color.White,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SavedPhotoRow(
+    photo: SavedPhoto,
+    isSelected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val containerColor = if (isSelected) {
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+    } else {
+        MaterialTheme.colorScheme.surface
+    }
+    val borderColor = if (isSelected) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.outlineVariant
+    }
+    val indicatorColor = if (isSelected) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.outline
+    }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled, onClick = onClick),
+        shape = RoundedCornerShape(12.dp),
+        color = containerColor,
+        border = BorderStroke(
+            width = if (isSelected) 1.5.dp else 1.dp,
+            color = borderColor,
+        ),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_photo_camera),
+                contentDescription = null,
+                tint = indicatorColor,
+                modifier = Modifier.size(18.dp),
+            )
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = formatPhotoDisplayName(photo.name),
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val metaParts = buildList {
+                    add("Photo")
+                    val res = formatResolution(photo.width, photo.height)
+                    if (res.isNotEmpty()) add(res)
+                    add(formatVideoFileSize(photo.sizeBytes))
+                }
+                Text(
+                    text = metaParts.joinToString(" • "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            if (isSelected) {
+                Text(
+                    text = "Selected",
                     style = MaterialTheme.typography.labelSmall,
                     color = indicatorColor,
                 )
