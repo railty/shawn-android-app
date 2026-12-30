@@ -9,6 +9,8 @@ import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.ExifInterface
 import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.provider.OpenableColumns
 import android.util.Log
 import androidx.camera.core.AspectRatio
 import androidx.camera.core.CameraSelector
@@ -637,6 +639,100 @@ class VideoRecorder {
         if (_isRecording.value || _isStarting.value || _isCapturingPhoto.value) return
         _selectedPhotoPath.value = photo.path
         _errorMessage.value = null
+    }
+
+    fun importPhotos(context: Context, uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val appContext = context.applicationContext
+        Thread {
+            val photosDir = File(appContext.filesDir, PHOTOS_DIR_NAME)
+            if (!photosDir.exists() && !photosDir.mkdirs()) {
+                _errorMessage.value = "Unable to create photos directory."
+                return@Thread
+            }
+            var lastImportedPath: String? = null
+            var importedCount = 0
+            for (uri in uris) {
+                try {
+                    val bytes = appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: continue
+                    if (bytes.isEmpty()) continue
+                    val sourceName = resolveDisplayName(appContext, uri)
+                    val preferredName = sourceName?.takeIf {
+                        Regex("^photo_\\d{8}_\\d{6}_\\d{3}(?:_\\d+)?\\.jpg$", RegexOption.IGNORE_CASE)
+                            .matches(it)
+                    }
+                    var finalFile = if (preferredName != null) {
+                        File(photosDir, preferredName)
+                    } else {
+                        val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
+                        File(photosDir, "photo_$timestamp.jpg")
+                    }
+                    if (finalFile.exists() && preferredName != null && finalFile.length() == bytes.size.toLong()) {
+                        lastImportedPath = finalFile.absolutePath
+                        importedCount++
+                        continue
+                    }
+                    val stem = finalFile.nameWithoutExtension
+                    var suffix = 1
+                    while (finalFile.exists()) {
+                        finalFile = File(photosDir, "${stem}_$suffix.jpg")
+                        suffix++
+                    }
+                    val tempFile = File(photosDir, ".${finalFile.name}")
+                    val isJpeg = bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte()
+                    if (isJpeg) {
+                        tempFile.writeBytes(bytes)
+                    } else {
+                        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: continue
+                        try {
+                            tempFile.outputStream().use { out ->
+                                decoded.compress(Bitmap.CompressFormat.JPEG, 95, out)
+                            }
+                        } finally {
+                            decoded.recycle()
+                        }
+                    }
+                    if (tempFile.exists() && tempFile.length() > 0L && tempFile.renameTo(finalFile)) {
+                        lastImportedPath = finalFile.absolutePath
+                        importedCount++
+                    } else {
+                        tempFile.delete()
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to import photo from $uri", e)
+                }
+            }
+            if (importedCount > 0 && lastImportedPath != null) {
+                _lastSavedFilePath.value = lastImportedPath
+                _selectedPhotoPath.value = lastImportedPath
+                _errorMessage.value = null
+                refreshPhotos(appContext, selectPath = lastImportedPath)
+                DriveSyncManager.onLocalRecordingSaved(appContext)
+            } else {
+                _errorMessage.value = "Unable to import selected photo(s)."
+            }
+        }.apply {
+            name = "PhotoImport"
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun resolveDisplayName(context: Context, uri: Uri): String? {
+        return try {
+            context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     fun refreshPhotos(context: Context, selectPath: String? = null) {

@@ -165,6 +165,14 @@ fun AppRoot() {
         videoPermissionDenied = !cameraGranted
     }
 
+    val photoImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetMultipleContents(),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            videoRecorder.importPhotos(context, uris)
+        }
+    }
+
     val waveform by micRecorder.waveform.collectAsState()
     val isRecording by micRecorder.isRecording.collectAsState()
     val hasRecording by micRecorder.hasRecording.collectAsState()
@@ -464,6 +472,7 @@ fun AppRoot() {
                 },
                 onSelectVideo = { video -> videoRecorder.selectVideo(video) },
                 onSelectPhoto = { photo -> videoRecorder.selectPhoto(photo) },
+                onImportPhotos = { photoImportLauncher.launch("image/*") },
                 previewAspectRatio = previewAspectRatio,
                 isFullscreen = showFullscreenVideo,
                 onFullscreenChange = { isVideoFullscreen = it },

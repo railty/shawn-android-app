@@ -159,6 +159,7 @@ fun VideoScreen(
     onTakePhoto: () -> Unit = {},
     onSelectVideo: (SavedVideo) -> Unit,
     onSelectPhoto: (SavedPhoto) -> Unit = {},
+    onImportPhotos: () -> Unit = {},
     previewAspectRatio: Float = DEFAULT_PORTRAIT_VIDEO_ASPECT_RATIO,
     isFullscreen: Boolean = false,
     onFullscreenChange: (Boolean) -> Unit = {},
@@ -259,6 +260,10 @@ fun VideoScreen(
                 onSelectPhoto = { photo ->
                     selectedMediaIsPhoto = true
                     onSelectPhoto(photo)
+                },
+                onImportPhotos = {
+                    selectedMediaIsPhoto = true
+                    onImportPhotos()
                 },
                 onGoToRecord = { onSelectTab(VideoTab.RECORD) },
             )
@@ -942,6 +947,7 @@ private fun PlaybackTabContent(
     onFullscreenChange: (Boolean) -> Unit,
     onSelectVideo: (SavedVideo) -> Unit,
     onSelectPhoto: (SavedPhoto) -> Unit,
+    onImportPhotos: () -> Unit = {},
     onGoToRecord: () -> Unit,
 ) {
     val selectedVideo = remember(videos, selectedVideoPath) {
@@ -1177,11 +1183,30 @@ private fun PlaybackTabContent(
         }
 
         item(key = "playback_videos_header") {
-            Text(
-                text = "Saved Media (${mediaItems.size})",
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(top = 4.dp, start = 4.dp, end = 4.dp),
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp, start = 4.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "Saved Media (${mediaItems.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                OutlinedButton(
+                    onClick = onImportPhotos,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_upload),
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.size(6.dp))
+                    Text("Import Photo")
+                }
+            }
         }
 
         if (mediaItems.isEmpty()) {
